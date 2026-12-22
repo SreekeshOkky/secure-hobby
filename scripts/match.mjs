@@ -1,9 +1,9 @@
-// Decides when two findings are the same issue. The rule everywhere: one finding never stands in
-// for two. When it is unclear, both are kept, because a duplicate is cheaper than a lost finding.
+// Decides when two findings are the same issue. Matching is strict: one finding never stands in for
+// two, and when it is unclear both are kept. A doubtful earlier finding goes back to a verifier
+// (see merge.mjs), so a duplicate costs a little, while a wrong match would hide a real issue.
 import { fingerprint, legacyFingerprint, sevRank } from './lib.mjs';
 import { redactText } from './redact.mjs';
 
-const NEARBY = 10; // lines a finding may move when code above it changes
 const cache = new Map();
 function norm(s) {
   if (!s) return '';
@@ -11,42 +11,59 @@ function norm(s) {
   return cache.get(s);
 }
 const place = (c) => `${c.checkId}|${c.file || ''}`;
-const distance = (a, b) => ((a.line ?? null) === (b.line ?? null) ? 0 : a.line == null || b.line == null ? Infinity : Math.abs(a.line - b.line));
+const spot = (c) => `${place(c)}|${c.line ?? ''}`;
 // A verifier may correct the check, file or line. `origin` is what the hunter or prescan reported.
 const reported = (f) => ({ ...(f.origin || f), fingerprint: f.fingerprint });
-const sameEvidence = (a, b) => norm(a.evidence) !== '' && norm(a.evidence) === norm(b.evidence);
+const sameTitle = (a, b) => norm(a.title) === norm(b.title);
+// Same text, or one quote inside the other. With nothing quoted, the title has to be the same.
+function similar(a, b) {
+  const [x, y] = [norm(a.evidence), norm(b.evidence)].sort((p, q) => p.length - q.length);
+  if (!y) return sameTitle(a, b);
+  return x === y || (x.length >= 8 && y.includes(x));
+}
+// True when the quoted code is in the file exactly once, so its line number does not matter.
+export function quotedOnce(f, textOf) {
+  const quote = norm(f.evidence);
+  if (quote.length < 8) return false;
+  const text = norm(textOf(f.file));
+  const at = text.indexOf(quote);
+  return at !== -1 && text.indexOf(quote, at + 1) === -1;
+}
+
+// The same, remembered per finding.
+function onceIn(textOf) {
+  const known = new Map();
+  return (f) => { if (!known.has(f)) known.set(f, quotedOnce(f, textOf)); return known.get(f); };
+}
 
 function groupBy(list, key) {
   const m = new Map();
-  for (const x of list) m.set(key(x), [...(m.get(key(x)) || []), x]);
+  for (const x of list) { const k = key(x); if (m.has(k)) m.get(k).push(x); else m.set(k, [x]); }
   return m;
 }
 
-// Merges reports of one issue by several sources (hunters, the prescan). Two reports from the same
-// source are two issues unless they are identical. Sets a unique fingerprint on each result.
+// Merges reports of one issue by several sources (hunters, the prescan). Only reports on the same
+// line are merged, and two from one source are two issues unless they are identical.
+// Sets a unique fingerprint on each result.
 export function dedupe(candidates) {
   const out = [];
-  for (const group of groupBy(candidates, place).values()) {
+  const source = (x) => x.batch || x.source;
+  for (const group of groupBy(candidates, spot).values()) {
     const clusters = [];
+    const perSource = groupBy(group, source);
     for (const c of group) {
-      const src = c.batch || c.source;
-      const twin = clusters.find((k) => k.items.some((x) => (x.batch || x.source) === src && distance(x, c) === 0 && norm(x.title) === norm(c.title) && norm(x.evidence) === norm(c.evidence)));
-      const free = clusters.filter((k) => !k.items.some((x) => (x.batch || x.source) === src));
-      const same = twin
-        || free.find((k) => distance(k.top, c) <= NEARBY && sameEvidence(k.top, c))
-        || free.find((k) => distance(k.top, c) === 0 && (c.line != null || norm(k.top.title) === norm(c.title)));
+      const twin = clusters.find((k) => k.items.some((x) => source(x) === source(c) && sameTitle(x, c) && norm(x.evidence) === norm(c.evidence)));
+      const free = clusters.filter((k) => !k.items.some((x) => source(x) === source(c)));
+      const alone = (k) => perSource.get(source(c)).length === 1 && k.items.every((x) => perSource.get(source(x)).length === 1);
+      const same = twin || free.find((k) => sameTitle(k.top, c)) || free.find((k) => c.line != null && alone(k) && similar(k.top, c));
       if (!same) { clusters.push({ top: c, items: [c] }); continue; }
       same.items.push(c);
-      const rank = (x) => [x.source === 'hunter' ? 0 : 1, sevRank(x.severity)];
-      const [a, b] = [rank(c), rank(same.top)];
-      if (a[0] < b[0] || (a[0] === b[0] && a[1] < b[1])) same.top = c;
+      const rank = (x) => (x.source === 'hunter' ? 0 : 100) + sevRank(x.severity);
+      if (rank(c) < rank(same.top)) same.top = c;
     }
-    for (const k of clusters) {
-      const worst = k.items.map((x) => x.severity).sort((a, b) => sevRank(a) - sevRank(b))[0];
-      out.push({ ...k.top, severity: worst });
-    }
+    for (const k of clusters) out.push({ ...k.top, severity: k.items.map((x) => x.severity).sort((a, b) => sevRank(a) - sevRank(b))[0] });
   }
-  for (const group of groupBy(out, fingerprint).values()) {
+  for (const group of groupBy(out, (c) => fingerprint(c)).values()) {
     group.forEach((c, i) => {
       c.fingerprint = group.length === 1 ? fingerprint(c) : fingerprint(c, norm(c.title));
       if (group.slice(0, i).some((x) => x.fingerprint === c.fingerprint)) c.fingerprint = fingerprint(c, `${norm(c.title)}|${norm(c.evidence)}|${i}`);
@@ -55,55 +72,68 @@ export function dedupe(candidates) {
   return out;
 }
 
-// Pairs each old entry with at most one new entry: exact matches first, then the best score.
-function pairUp(olds, news, exact, score) {
+// Pairs each old entry with at most one new one. Rules are tried in order, the strictest first.
+// Each rule looks up new entries by key, so large projects do not compare everything with everything.
+function pairUp(olds, news, rules) {
   const pairs = new Map();
   const used = new Set();
-  const take = (o, n) => { if (!pairs.has(o) && !used.has(n)) { pairs.set(o, n); used.add(n); } };
-  for (const o of olds) { const n = news.find((x) => !used.has(x) && exact(o, x)); if (n) take(o, n); }
-  const scored = [];
-  for (const o of olds) if (!pairs.has(o)) for (const n of news) if (!used.has(n)) { const s = score(o, n); if (s !== null) scored.push([s, o, n]); }
-  for (const [, o, n] of scored.sort((a, b) => a[0] - b[0])) take(o, n);
+  for (const { key, keys, when } of rules) {
+    const index = groupBy(news, key);
+    for (const o of olds) {
+      if (pairs.has(o)) continue;
+      const n = keys(o).flatMap((k) => index.get(k) || []).find((x) => !used.has(x) && when(o, x));
+      if (n) { pairs.set(o, n); used.add(n); }
+    }
+  }
   return { pairs, used };
 }
+const quote = (c) => `${place(c)}|${norm(c.evidence)}`;
 
-// Findings the user accepted as a risk. An acceptance hides one finding, never its neighbours.
-export function splitAccepted(list, records) {
-  const uniqueRecords = [...new Map(records.map((r) => [r.fingerprint, r])).values()];
+// Findings the user accepted as a risk. An acceptance hides that one finding and nothing else: the
+// line and the quoted code have to match, or the code has moved and is in the file only once
+// (`unique` says the same about the time it was accepted).
+export function splitAccepted(list, records, textOf = () => null) {
+  const unique = [...new Map(records.map((r) => [`${r.fingerprint}|${norm(r.title)}|${norm(r.evidence)}`, r])).values()];
   const items = list.map((f) => ({ f, r: reported(f) }));
-  const old = groupBy(items, (x) => legacyFingerprint(x.r));
-  const { used } = pairUp(
-    uniqueRecords, items,
-    (a, x) => a.fingerprint === x.r.fingerprint || (a.line !== undefined && fingerprint(a) === x.r.fingerprint)
-      // Recorded by an older version, which only knew the area: use it when one finding is there.
-      || (a.line === undefined && a.fingerprint === legacyFingerprint(x.r) && old.get(a.fingerprint).length === 1),
-    (a, x) => (a.line !== undefined && place(a) === place(x.r) && sameEvidence(a, x.r) && distance(a, x.r) <= NEARBY ? distance(a, x.r) : null),
-  );
+  const areas = groupBy(items, (x) => legacyFingerprint(x.r));
+  // Several findings on one line are told apart by title.
+  const byTitle = (a) => a.fingerprint !== fingerprint(a) && a.fingerprint !== legacyFingerprint(a);
+  const once = onceIn(textOf);
+  const known = (a) => a.line !== undefined;
+  const print = (x) => x.r.fingerprint;
+  const bySpot = { key: (x) => spot(x.r), keys: (a) => [spot(a)] };
+  const { used } = pairUp(unique, items, [
+    { key: print, keys: (a) => [a.fingerprint], when: (a, { r }) => known(a) && similar(a, r) },
+    { ...bySpot, when: (a, { r }) => known(a) && a.line !== null && !byTitle(a) && fingerprint(r) === r.fingerprint && similar(a, r) },
+    { ...bySpot, when: (a, { r }) => known(a) && byTitle(a) && sameTitle(a, r) && similar(a, r) },
+    // Recorded by 0.1.2 or older, which only knew the area: use it when one finding is there.
+    { key: print, keys: (a) => [a.fingerprint], when: (a) => !known(a) },
+    { key: (x) => legacyFingerprint(x.r), keys: (a) => [a.fingerprint], when: (a) => !known(a) && areas.get(a.fingerprint).length === 1 },
+    { key: (x) => quote(x.r), keys: (a) => [quote(a)], when: (a, { r }) => known(a) && a.unique === true && once(r) },
+  ]);
   return { kept: items.filter((x) => !used.has(x)).map((x) => x.f), accepted: used.size };
 }
 
 // Earlier findings that nothing in this run corresponds to.
-export function notSeenAgain(prior, current) {
+export function notSeenAgain(prior, current, textOf = () => null) {
   const news = current.map(reported);
-  const { pairs } = pairUp(
-    prior, news,
-    (p, n) => p.fingerprint === n.fingerprint,
-    (p, n) => {
-      const o = reported(p);
-      if (place(o) !== place(n) && place(p) !== place(n)) return null;
-      const d = Math.min(distance(o, n), distance(p, n));
-      if (sameEvidence(o, n) || sameEvidence(p, n)) return Math.min(d, 1e6);
-      return d <= NEARBY ? 1e7 + d : null;
-    },
-  );
+  const once = onceIn(textOf);
+  const both = (key) => (p) => [...new Set([key(reported(p)), key(p)])];
+  const { pairs } = pairUp(prior, news, [
+    { key: spot, keys: both(spot), when: (p, n) => similar(reported(p), n) || similar(p, n) },
+    { key: quote, keys: both(quote), when: (p, n) => once(n) },
+    { key: spot, keys: both(spot), when: (p, n) => n.line != null },
+  ]);
   return prior.filter((p) => !pairs.has(p));
 }
 
-// The units an earlier finding belongs to: those with its file, and `own`, the one that reported it.
+// Where an earlier finding belongs: `holding` are the units with its file, `reporter` is the unit
+// whose hunter found it. After a correction by the verifier these can be in different places.
 export function unitsFor(units, f) {
-  const files = [f.file, f.origin?.file].filter(Boolean);
-  const holding = units.filter((u) => files.some((x) => u.files.includes(x)));
-  const kind = typeof f.unit === 'string' ? f.unit.replace(/\d+$/, '') : null;
-  const own = holding.length ? holding.find((u) => kind && u.id.replace(/\d+$/, '') === kind) : units.find((u) => u.id === f.unit);
-  return { holding, own: own || null };
+  const kindOf = (id) => id.replace(/\d+$/, '');
+  const having = (file) => (file ? units.filter((u) => u.files.includes(file)) : []);
+  const from = having(f.origin?.file || f.file);
+  const kind = typeof f.unit === 'string' ? kindOf(f.unit) : null;
+  const reporter = kind ? from.find((u) => kindOf(u.id) === kind) || (from.length ? null : units.find((u) => u.id === f.unit)) : null;
+  return { holding: having(f.file), from, reporter: reporter || null };
 }

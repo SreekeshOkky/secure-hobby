@@ -9,8 +9,7 @@
 // Every agent gets a small JSON brief file; the orchestrator only passes its path.
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadRun, readJSON, writeJSON, matchAny, isTextCandidate, SOURCE_EXT, fileHash, sha256, targetHash, refreshMarker, parseArgs, die, isMain, PLUGIN_ROOT } from './lib.mjs';
-import { unitsFor } from './match.mjs';
+import { loadRun, readJSON, writeJSON, matchAny, isTextCandidate, SOURCE_EXT, fileHash, sha256, refreshMarker, parseArgs, die, isMain, PLUGIN_ROOT } from './lib.mjs';
 
 const UNIT_MAX_FILES = 15;
 const UNIT_MAX_BYTES = 60 * 1024;
@@ -59,24 +58,13 @@ export function buildLedger(runDir, maxHunters = 6) {
     }
   }
 
-  // Earlier findings need another look when their code changed, even in low-priority units, and
-  // also when a unit's hunter filed the finding in a file outside the unit.
-  const recheck = new Set();
-  const moved = new Set();
-  const priorDoc = run.prior ? readJSON(path.join(run.prior, 'findings.json'), {}) : {};
-  for (const f of [...(priorDoc.findings || []), ...(priorDoc.hardening || [])]) {
-    if (f.source === 'live') continue;
-    const { holding, own } = unitsFor(units, f);
-    for (const u of own ? [own] : holding) recheck.add(u.id);
-    if (own && !holding.length && f.fileHash !== targetHash(run.target, f.file)) moved.add(own.id);
-  }
   for (const u of units) {
     const prev = priorUnits.get(u.id);
     // Still to be reviewed from an earlier run. Kept through --quick runs, which hunt nothing.
     const owed = !!prev && (prev.status === 'unfinished' || !!prev.owed);
-    if (prev && !moved.has(u.id) && prev.hash === u.hash && ['hunted', 'unchanged'].includes(prev.status)) u.status = 'unchanged';
+    if (prev && prev.hash === u.hash && ['hunted', 'unchanged'].includes(prev.status)) u.status = 'unchanged';
     else if (run.mode === 'quick') { u.status = 'skipped:quick-mode'; if (owed) u.owed = true; }
-    else if (run.mode === 'default' && u.priority === 'low' && !u.leads.length && !owed && !recheck.has(u.id)) u.status = 'skipped:low-priority-no-leads';
+    else if (run.mode === 'default' && u.priority === 'low' && !u.leads.length && !owed) u.status = 'skipped:low-priority-no-leads';
   }
 
   const pendingBytes = units.filter((u) => u.status === 'pending').reduce((a, u) => a + u.bytes, 0);

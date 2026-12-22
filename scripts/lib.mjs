@@ -149,13 +149,23 @@ export const fingerprint = (c, extra = '') => sha256(`v2|${c.checkId}|${c.file |
 // Up to 0.1.2: one value for ten lines. Only used to honour risks accepted back then.
 export const legacyFingerprint = (c) => sha256(`${c.checkId}|${c.file || ''}|${Math.floor((c.line || 0) / 10)}`).slice(0, 16);
 
-// Short content hash of a file in the target, or null if it is missing or outside the target.
-export function targetHash(target, rel) {
+// Absolute path of a file in the target, or null if it is missing or outside the target.
+function targetFile(target, rel) {
   if (typeof rel !== 'string' || !rel) return null;
   const root = realpathOrResolve(target);
   const abs = realpathOrResolve(path.join(root, rel));
-  if (!insideDir(abs, root) || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
-  return fileHash(abs).slice(0, 16);
+  return insideDir(abs, root) && fs.existsSync(abs) && fs.statSync(abs).isFile() ? abs : null;
+}
+export function targetHash(target, rel) {
+  const abs = targetFile(target, rel);
+  return abs && fileHash(abs).slice(0, 16);
+}
+export function targetText(target) {
+  const seen = new Map();
+  return (rel) => {
+    if (!seen.has(rel)) { const abs = targetFile(target, rel); seen.set(rel, abs && readText(abs)); }
+    return seen.get(rel);
+  };
 }
 
 // Keeps the guard on during a long audit: its marker expires some hours after `started`.

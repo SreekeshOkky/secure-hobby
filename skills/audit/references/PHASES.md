@@ -24,7 +24,7 @@ Modes:
 
 Unit status: `pending` until a hunter lists the unit under `done`, then `hunted`. A unit that is not finished is tried once more, in a batch at most half the size of the one that failed (unless it was alone in it). After two attempts, or after two rounds in a row in which nothing was finished, it is `unfinished`: its prescan leads go to the verifiers, the report lists its files, and the next run that hunts (not `--quick`) tries it again.
 
-Earlier findings that were not reported again: kept as they are if their unit is `unchanged`, dropped if it was `hunted`, and turned into needs-validation if it was `unfinished` or `skipped`. Old and new findings are paired one to one, so one finding never hides another (`match.mjs`).
+Earlier findings that were not reported again (`stateOf` in merge.mjs): kept as they are while neither their file nor the unit that reported them changed; dropped if their file changed and was hunted again, or is gone; otherwise put back in the verify queue with `earlier` set. Candidates that got no verdict are marked `unverified` and are queued again too. Matching is strict (`match.mjs`): one finding never hides another, and an accepted risk hides only the finding with the same line and quoted code.
 
 Incremental: units whose hash (file contents + pack version) matches the prior run are `unchanged`. They are not hunted, and their findings are carried forward.
 

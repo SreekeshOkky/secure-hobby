@@ -59,7 +59,7 @@ Launch one `secure-hobby:live-checker` agent with the prompt `Brief: RUN/briefs/
 ```
 node ${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs candidates RUN
 ```
-If it prints `"gate":{"confirm":true,...}`, ask the user first (AskUserQuestion): show the reasons, with options **Verify all**, **Only the first 12 batches** (the most severe; the rest is reported as needing validation), and **Stop** (go to step 8).
+If it prints `"gate":{"confirm":true,...}`, ask the user first (AskUserQuestion): show the reasons, with options **Verify all**, **Only the first 12 batches** (the most severe; the rest is reported as needing validation), and **Stop here** (launch no verifiers and go on with step 7: everything is reported as needing validation, and the next run verifies it without hunting again). The next run also verifies whatever got no verdict.
 
 For every batch it prints (`vN model=M n=K: <brief path>`), launch a `secure-hobby:verifier` agent with the prompt `Brief: <brief path>`. Send at most 6 in one message, wait for them, then send the next 6. Pass `model` only when the batch says `opus` or `haiku`; for `sonnet` omit it.
 

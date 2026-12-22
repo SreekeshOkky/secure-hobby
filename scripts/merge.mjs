@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  loadRun, readJSON, writeJSON, fingerprint, targetHash, refreshMarker, sevRank, VERIFY_SEVERITIES, die, isMain, PLUGIN_ROOT, SEVERITIES, loadProviders,
+  loadRun, readJSON, writeJSON, fingerprint, targetHash, targetText, refreshMarker, sevRank, VERIFY_SEVERITIES, die, isMain, PLUGIN_ROOT, SEVERITIES, loadProviders,
 } from './lib.mjs';
 import { closeLedger } from './ledger.mjs';
 import { dedupe, splitAccepted, notSeenAgain, unitsFor } from './match.mjs';
@@ -22,15 +22,18 @@ function readArray(file) {
   return list.filter((x) => x && typeof x === 'object' && !Array.isArray(x));
 }
 
+// Agents sometimes answer with ./ or the full path.
+function relative(file, target) {
+  if (typeof file !== 'string' || !file) return null;
+  return (file.startsWith(`${target}/`) ? file.slice(target.length + 1) : file).replace(/^\.\//, '');
+}
 // Agent output with odd types must not stop the merge.
 function clean(c, target) {
   const text = (x) => (typeof x === 'string' ? x : x == null ? '' : JSON.stringify(x));
   const line = Number.parseInt(c.line, 10);
-  let file = typeof c.file === 'string' && c.file ? c.file.replace(/^\.\//, '') : null;
-  if (file?.startsWith(`${target}/`)) file = file.slice(target.length + 1);
   return {
     ...c, checkId: text(c.checkId), title: text(c.title), evidence: text(c.evidence), reasoning: text(c.reasoning), exploit: text(c.exploit),
-    file, line: line > 0 ? line : null, severity: SEVERITIES.includes(c.severity) ? c.severity : 'medium',
+    file: relative(c.file, target), line: line > 0 ? line : null, severity: SEVERITIES.includes(c.severity) ? c.severity : 'medium',
   };
 }
 // The unit a candidate came from, so it can be carried forward even when it is filed in another file.
@@ -62,9 +65,11 @@ export function mergeCandidates(runDir) {
     });
   }
 
-  const { kept, accepted: acceptedCount } = splitAccepted(dedupe(all), readJSON(path.join(run.repoDir, 'accepted.json'), []));
-  const unique = kept.sort((a, b) => sevRank(a.severity) - sevRank(b.severity));
-  const verify = unique.filter((c) => VERIFY_SEVERITIES.has(c.severity));
+  const { kept, accepted: acceptedCount } = splitAccepted(dedupe(all), readJSON(path.join(run.repoDir, 'accepted.json'), []), targetText(run.target));
+  const earlier = earlierFindings(run, ledger, kept);
+  const bySeverity = (a, b) => sevRank(a.severity) - sevRank(b.severity);
+  const unique = kept.sort(bySeverity);
+  const verify = [...unique.filter((c) => VERIFY_SEVERITIES.has(c.severity)), ...earlier.again].sort(bySeverity);
   const hardening = unique.filter((c) => !VERIFY_SEVERITIES.has(c.severity));
 
   const batches = [];
@@ -76,7 +81,7 @@ export function mergeCandidates(runDir) {
     push(verify.filter((c) => c.severity !== 'critical'), 'sonnet');
   } else push(verify, run.mode === 'quick' ? 'haiku' : 'sonnet');
 
-  writeJSON(path.join(runDir, 'queue.json'), { verify, hardening, accepted: acceptedCount, batches: batches.map((b) => ({ id: b.id, model: b.model, n: b.candidates.length })) });
+  writeJSON(path.join(runDir, 'queue.json'), { verify, hardening, carry: earlier.carry, carryNotes: earlier.notes, accepted: acceptedCount, batches: batches.map((b) => ({ id: b.id, model: b.model, n: b.candidates.length })) });
   for (const b of batches) {
     writeJSON(path.join(runDir, 'briefs', `${b.id}.json`), {
       role: 'verifier', batch: b.id, target: run.target, model: b.model,
@@ -109,26 +114,60 @@ export function checkSection(id) {
 }
 
 // What later runs need to recognize this finding: what was first reported, and the code it was about.
-const trace = (c, run) => ({
-  unit: c.unit || null, fileHash: targetHash(run.target, c.file),
-  origin: { checkId: c.checkId, file: c.file ?? null, line: c.line ?? null, evidence: c.evidence || '', source: c.source },
+const trace = (c, run, file = c.file) => ({
+  unit: c.unit || null, fileHash: targetHash(run.target, file),
+  origin: c.origin || { checkId: c.checkId, file: c.file ?? null, line: c.line ?? null, title: c.title, evidence: c.evidence || '', severity: c.severity, source: c.source },
 });
 
 // An earlier finding that was not reported this time is
-//   same  nothing changed, so the verdict still holds
-//   gone  the code was reviewed again, or the file or the prescan lead is gone
-//   open  its code changed or has to be reviewed again, but no hunter finished it
+//   same  neither its file nor the unit that reported it changed, so the verdict still holds
+//   gone  its file changed and was reviewed again, or the file or the prescan lead is gone
+//   open  anything else: a verifier has to look at it again
 function stateOf(f, ledger, run) {
-  const { holding, own } = unitsFor(ledger.units, f);
+  const { holding, from, reporter } = unitsFor(ledger.units, f);
+  const is = (...statuses) => (u) => statuses.includes(u.status);
+  // The prescan runs every time, and its leads are always kept in files that are not fully reviewed.
+  if ((f.origin?.source || f.source) === 'prescan' && !(from.length && from.every(is('hunted', 'unchanged')))) return 'gone';
   const hash = targetHash(run.target, f.file);
-  const sameFile = !!hash && hash === f.fileHash;
-  const relevant = own ? [own] : holding;
-  if (relevant.length && relevant.every((u) => u.status === 'unchanged') && (holding.length || sameFile)) return 'same';
-  if (f.file && !hash) return 'gone';
-  // The prescan runs every time and its leads in unreviewed files are always kept, so this one no longer matches.
-  if ((f.origin?.source || f.source) === 'prescan') return 'gone';
-  if (relevant.length && relevant.every((u) => ['hunted', 'unchanged'].includes(u.status)) && relevant.some((u) => u.status === 'hunted')) return 'gone';
-  return !relevant.length && sameFile ? 'same' : 'open';
+  if (f.file && !hash && f.fileHash !== null) return 'gone';
+  // Reports from before fileHash existed: go by the units alone.
+  const sameFile = f.fileHash === undefined ? holding.length > 0 : f.fileHash === hash;
+  const units = reporter ? [reporter] : holding;
+  if (sameFile && units.every(is('unchanged'))) return 'same';
+  const reviewed = reporter ? holding.includes(reporter) && reporter.status === 'hunted' : holding.some(is('hunted')) && holding.every(is('hunted', 'unchanged'));
+  return !sameFile && reviewed ? 'gone' : 'open';
+}
+
+// Sorts the last run's findings into those that still hold (carry, notes) and those a verifier
+// has to check again, including the ones that never got a verdict.
+function earlierFindings(run, ledger, current) {
+  const res = { carry: [], notes: [], again: [] };
+  if (!run.prior) return res;
+  const prior = readJSON(path.join(run.prior, 'findings.json'), { findings: [], hardening: [] });
+  const textOf = targetText(run.target);
+  const notes = new Set(prior.hardening || []);
+  const all = [...prior.findings.filter((f) => f.source !== 'live').map((f) => ({ ...f, file: relative(f.file, run.target) })), ...notes];
+  const { kept } = splitAccepted(all, readJSON(path.join(run.repoDir, 'accepted.json'), []), textOf);
+  const taken = new Set(current.map((c) => c.fingerprint));
+  for (const f of notSeenAgain(kept, current, textOf)) {
+    const state = stateOf(f, ledger, run);
+    if (state === 'gone') continue;
+    if (notes.has(f)) {
+      // Notes are not verified, so drop one when its code changed and no unit will ever cover it.
+      if (state === 'same' || unitsFor(ledger.units, f).holding.length) res.notes.push(f);
+      continue;
+    }
+    if (state === 'same' && !f.unverified) { res.carry.push(f); continue; }
+    let print = f.fingerprint;
+    for (let i = 1; taken.has(print); i++) print = fingerprint(f, `earlier|${i}`);
+    taken.add(print);
+    res.again.push({
+      ...base(f), fingerprint: print, unit: f.unit || null, origin: f.origin, severity: f.severity || f.origin?.severity || 'medium',
+      source: f.origin?.source || (f.source === 'prescan' ? 'prescan' : 'hunter'),
+      earlier: { run: path.basename(run.prior), severity: f.verdict === 'confirmed' ? f.severity : null, needs: f.needs || null },
+    });
+  }
+  return res;
 }
 
 export function mergeFindings(runDir) {
@@ -143,11 +182,13 @@ export function mergeFindings(runDir) {
   for (const c of queue.verify) {
     const v = verdicts.get(c.fingerprint);
     if (!v) {
-      findings.push({ ...base(c), ...trace(c, run), verdict: 'needs_validation', severity: null, needs: 'The verifier returned no verdict for this candidate; check it by hand.' });
+      const before = c.earlier ? `${c.earlier.severity ? `Confirmed as ${c.earlier.severity}` : 'Found'} in ${c.earlier.run}. ` : '';
+      findings.push({ ...base(c), ...trace(c, run), ...(c.earlier ? { source: 'carried', carriedFrom: c.earlier.run } : {}), verdict: 'needs_validation', severity: null, unverified: true, needs: `${before}The verifier returned no verdict for this candidate; check it by hand, or run the audit again.` });
       continue;
     }
     if (v.verdict === 'rejected') { rejected.push({ fingerprint: c.fingerprint, checkId: c.checkId, file: c.file, line: c.line, title: c.title, disproof: v.disproof || v.reasoning || '' }); continue; }
-    const f = { ...base(c), ...pick(v), ...trace(c, run), verdict: v.verdict === 'confirmed' ? 'confirmed' : 'needs_validation' };
+    const seen = { ...base(c), ...pick({ ...v, file: relative(v.file, run.target) }) };
+    const f = { ...seen, ...trace(c, run, seen.file), verdict: v.verdict === 'confirmed' ? 'confirmed' : 'needs_validation' };
     if (f.verdict === 'needs_validation') { f.severity = null; f.needs = v.needs || 'Unresolved fact not stated by verifier.'; }
     findings.push(f);
   }
@@ -158,26 +199,13 @@ export function mergeFindings(runDir) {
       findings.push(f);
     }
   }
-  // Carry verdicts for units whose code has not changed since the prior run.
-  let carried = 0;
-  const hardening = queue.hardening.map((c) => ({ fingerprint: c.fingerprint, checkId: c.checkId, title: c.title, severity: c.severity, file: c.file, line: c.line ?? null, note: c.reasoning || c.fixHint || '', ...trace(c, run) }));
-  if (run.prior) {
-    const prior = readJSON(path.join(run.prior, 'findings.json'), { findings: [], hardening: [] });
-    const records = readJSON(path.join(run.repoDir, 'accepted.json'), []);
-    const notes = new Set(prior.hardening || []);
-    const all = [...prior.findings.filter((f) => f.source !== 'live'), ...notes];
-    for (const f of notSeenAgain(splitAccepted(all, records).kept, [...queue.verify, ...queue.hardening])) {
-      const state = stateOf(f, ledger, run);
-      if (state === 'gone') continue;
-      if (notes.has(f)) { hardening.push(f); continue; }
-      const from = { ...f, source: 'carried', carriedFrom: path.basename(run.prior), fileHash: targetHash(run.target, f.file) };
-      if (state === 'open' && f.verdict === 'confirmed') {
-        Object.assign(from, { verdict: 'needs_validation', severity: null, needs: `Confirmed as ${f.severity} in an earlier run. This code was not reviewed again this time, so check whether it is fixed.` });
-      }
-      findings.push(from);
-      carried++;
-    }
-  }
+  // Nothing changed for these, so their verdicts still hold.
+  const hardening = [
+    ...queue.hardening.map((c) => ({ fingerprint: c.fingerprint, checkId: c.checkId, title: c.title, severity: c.severity, file: c.file, line: c.line ?? null, note: c.reasoning || c.fixHint || '', ...trace(c, run) })),
+    ...(queue.carryNotes || []),
+  ];
+  for (const f of queue.carry || []) findings.push({ ...f, source: 'carried', carriedFrom: path.basename(run.prior) });
+  const carried = findings.filter((f) => f.source === 'carried').length;
 
   const order = (f) => (f.verdict === 'confirmed' ? sevRank(f.severity) : 10);
   findings.sort((a, b) => order(a) - order(b) || String(a.file).localeCompare(String(b.file)));
