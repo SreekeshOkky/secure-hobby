@@ -18,7 +18,8 @@ import path from 'node:path';
 import { HOME, ACTIVE, PLUGIN_ROOT, readJSON, insideDir, realpathOrResolve, isMain } from '../scripts/lib.mjs';
 import { catalogOnlyViolation } from '../scripts/sql.mjs';
 
-const STALE_MS = 6 * 3600 * 1000;
+// Counted from the last pipeline step (see refreshMarker). Long enough to answer a question the next morning.
+const STALE_MS = 24 * 3600 * 1000;
 const SECRET_FILE = /(^|\/)(\.envrc|\.dev\.vars|[\w-]*\.env(\.(?!(?:example|sample|template|dist|defaults|d\.ts)$)[\w.-]+)?|\.git\/config|\.npmrc|\.netrc|\.pgpass|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)|credentials(?:\.json)?|service[-_]?account[\w.-]*\.json|[\w.-]+\.(?:pem|key|p12|pfx|keystore|jks))$/i;
 const READ_TOOLS = { Read: 'file_path', Grep: 'path', Glob: 'path', LS: 'path' };
 const WRITE_TOOLS = { Write: 'file_path', Edit: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };

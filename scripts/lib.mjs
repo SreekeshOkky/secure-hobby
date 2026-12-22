@@ -144,7 +144,41 @@ export const sha256 = (data) => crypto.createHash('sha256').update(data).digest(
 export function fileHash(abs) {
   try { return sha256(fs.readFileSync(abs)); } catch { return 'missing'; }
 }
-export const fingerprint = (c) => sha256(`${c.checkId}|${c.file || ''}|${Math.floor((c.line || 0) / 10)}`).slice(0, 16);
+// `extra` tells apart several findings of one check on the same line.
+export const fingerprint = (c, extra = '') => sha256(`v2|${c.checkId}|${c.file || ''}|${c.line ?? ''}${typeof extra === 'string' && extra ? `|${extra}` : ''}`).slice(0, 16);
+// Up to 0.1.2: one value for ten lines. Only used to honour risks accepted back then.
+export const legacyFingerprint = (c) => sha256(`${c.checkId}|${c.file || ''}|${Math.floor((c.line || 0) / 10)}`).slice(0, 16);
+
+// Absolute path of a file in the target, or null if it is missing or outside the target.
+function targetFile(target, rel) {
+  if (typeof rel !== 'string' || !rel) return null;
+  const root = realpathOrResolve(target);
+  const abs = realpathOrResolve(path.join(root, rel));
+  return insideDir(abs, root) && fs.existsSync(abs) && fs.statSync(abs).isFile() ? abs : null;
+}
+export function targetHash(target, rel) {
+  const abs = targetFile(target, rel);
+  return abs && fileHash(abs).slice(0, 16);
+}
+export function targetText(target) {
+  const seen = new Map();
+  return (rel) => {
+    if (!seen.has(rel)) { const abs = targetFile(target, rel); seen.set(rel, abs && readText(abs)); }
+    return seen.get(rel);
+  };
+}
+
+// Keeps the guard on during a long audit: its marker expires some hours after `started`.
+export function refreshMarker(runDir) {
+  const run = loadRun(runDir);
+  let names = [];
+  try { names = fs.readdirSync(ACTIVE); } catch { return; }
+  for (const n of names) {
+    const file = path.join(ACTIVE, n);
+    const m = readJSON(file, null);
+    if (m && m.runDir === run.runDir) writeJSON(file, { ...m, started: new Date().toISOString() });
+  }
+}
 
 // Returns a function mapping a string offset to a 1-based line number.
 export function lineIndex(text) {

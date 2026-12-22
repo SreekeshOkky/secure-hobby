@@ -36,8 +36,8 @@ function appRoots(files, packages) {
   return [...roots].sort();
 }
 
-export function detect(target, providers, forced = []) {
-  const files = walk(target);
+export function detect(target, providers, forced = [], maxFiles = MAX_FILES) {
+  const files = walk(target, { maxFiles });
   const packages = collectPackages(target, files);
   const roots = appRoots(files, packages);
   const deps = Object.assign({}, ...packages.map((p) => p.deps).reverse()); // the root package wins
@@ -84,7 +84,7 @@ export function detect(target, providers, forced = []) {
   return {
     target, generated: new Date().toISOString(),
     fileCount: files.length,
-    truncated: files.length >= MAX_FILES,
+    truncated: files.length >= maxFiles,
     sourceFileCount: files.filter((f) => SOURCE_EXT.test(f.path)).length,
     files, deps, packages, roots, providers: out,
   };

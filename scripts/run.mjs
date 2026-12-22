@@ -9,7 +9,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { HOME, CACHE, ACTIVE, ensureDir, writeJSON, readJSON, parseArgs, die, assertWritable } from './lib.mjs';
+import { HOME, CACHE, ACTIVE, ensureDir, writeJSON, readJSON, parseArgs, die, assertWritable, targetText } from './lib.mjs';
+import { quotedOnce } from './match.mjs';
 
 const { positional, flags } = parseArgs(process.argv.slice(2), ['quick', 'deep', 'live', 'offline']);
 const [cmd, ...rest] = positional;
@@ -77,7 +78,8 @@ function accept() {
   if (!f) die(`no finding ${id} in ${runDir}`);
   const file = assertWritable(path.join(run.repoDir, 'accepted.json'));
   const list = readJSON(file, []);
-  list.push({ fingerprint: f.fingerprint, checkId: f.checkId, file: f.file, reason: why.join(' ') || 'accepted', date: new Date().toISOString() });
+  const { checkId, file: where, line, evidence, title } = f.origin || f;
+  list.push({ fingerprint: f.fingerprint, checkId, file: where, line: line ?? null, title: title || f.title, evidence: evidence || '', unique: quotedOnce(f.origin || f, targetText(run.target)), reason: why.join(' ') || 'accepted', date: new Date().toISOString() });
   writeJSON(file, list);
   console.log(`accepted ${id} (${f.checkId}); later runs will skip it`);
 }

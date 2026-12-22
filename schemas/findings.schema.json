@@ -28,6 +28,10 @@
           "impact": { "type": "string" },
           "needs": { "type": "string" },
           "source": { "enum": ["hunter", "prescan", "live", "carried"] },
+          "unit": { "type": ["string", "null"] },
+          "fileHash": { "type": ["string", "null"] },
+          "origin": { "type": "object" },
+          "unverified": { "type": "boolean" },
           "fix": {
             "type": "object",
             "required": ["summary"],

@@ -34,7 +34,7 @@ node ${CLAUDE_PLUGIN_ROOT}/scripts/ledger.mjs RUN
 ```
 If no Vercel or Supabase pack was detected but the user says they deploy there, re-run detect with `--with vercel,supabase`, then prescan and ledger again.
 
-If ledger prints `"gate":{"confirm":true,...}`, ask the user (AskUserQuestion) before spending tokens: show the reasons and `estimate.hunters` / `estimate.rounds` / `estimate.huntTokens`, with options **Continue**, **Switch to --quick** (end this run, then start again with `--quick`), and **Stop**.
+If ledger prints `"gate":{"confirm":true,...}`, ask the user (AskUserQuestion) before spending tokens: show the reasons and `estimate.hunters` / `estimate.rounds` / `estimate.huntTokens`, with options **Continue**, **Switch to --quick** (end this run, then start again with `--quick`), and **Stop**. Say that verifying the results comes on top of this estimate.
 
 ## 3. Recon (default and deep modes; skip in quick)
 
@@ -59,7 +59,9 @@ Launch one `secure-hobby:live-checker` agent with the prompt `Brief: RUN/briefs/
 ```
 node ${CLAUDE_PLUGIN_ROOT}/scripts/merge.mjs candidates RUN
 ```
-For every batch it prints (`vN model=M n=K: <brief path>`), launch a `secure-hobby:verifier` agent with the prompt `Brief: <brief path>`, all in one message. Pass `model` only when the batch says `opus` or `haiku`; for `sonnet` omit it.
+If it prints `"gate":{"confirm":true,...}`, ask the user first (AskUserQuestion): show the reasons, with options **Verify all**, **Only the first 12 batches** (the most severe; the rest is reported as needing validation), and **Stop here** (launch no verifiers and go on with step 7: everything is reported as needing validation, and the next run verifies it without hunting again). The next run also verifies whatever got no verdict.
+
+For every batch it prints (`vN model=M n=K: <brief path>`), launch a `secure-hobby:verifier` agent with the prompt `Brief: <brief path>`. Send at most 6 in one message, wait for them, then send the next 6. Pass `model` only when the batch says `opus` or `haiku`; for `sonnet` omit it.
 
 ## 7. Findings and report (no model tokens)
 

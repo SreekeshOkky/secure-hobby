@@ -22,6 +22,7 @@
           "hash": { "type": "string" },
           "leads": { "type": "array", "items": { "type": "string" } },
           "attempts": { "type": "integer" },
+          "owed": { "type": "boolean" },
           "status": { "type": "string", "pattern": "^(pending|hunted|unfinished|unchanged|skipped:[a-z-]+)$" }
         }
       }
