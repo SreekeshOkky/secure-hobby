@@ -156,7 +156,7 @@ export function lineIndex(text) {
     return lo + 1;
   };
 }
-export const lineAt = (text, line) => (text.split('\n')[line - 1] || '').trim().slice(0, 200);
+export const lineAt = (text, line) => (text.split('\n')[line - 1] || '').trim().slice(0, 4000); // callers redact first, then shorten
 
 // git with everything the target's own .git/config could use to run a program
 // disabled: hooks, fsmonitor, signature checks (gpg.program) and lazy fetches
@@ -222,4 +222,5 @@ export function cmpVersion(a, b) {
   return 0;
 }
 
-export const isMain = (url) => !!process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(url);
+// Real paths, so a plugin folder reached through a symlink still counts (the guard relies on this).
+export const isMain = (url) => !!process.argv[1] && realpathOrResolve(process.argv[1]) === realpathOrResolve(fileURLToPath(url));

@@ -8,19 +8,25 @@ import { loadRun, readJSON, writeFile, ensureDir, die, isMain, git, insideDir, r
 
 const ICON = { critical: '🔴', high: '🟠', medium: '🟡', low: '🔵', info: '⚪' };
 
-// Checks the patch against copies of the files it touches, outside the target's repo,
-// so filter drivers in the target's .git/config never run.
+// Checks the patch against copies of the files it touches, inside an empty repo of our own,
+// so filter drivers in the target's .git/config never run. The patch text comes from an agent,
+// so it must not be able to copy git's own files over and rebuild the target's repo there.
+const GIT_FILE = /^(\.git(?!hub$).*|git~\d+)$/i;
 function checkPatch(run, patchFile, patch) {
-  const work = ensureDir(path.join(run.runDir, 'patch-check'));
+  const base = ensureDir(path.join(run.runDir, 'patch-check'));
+  const work = ensureDir(path.join(base, 'files'));
+  const gitDir = path.join(base, 'empty.git');
   try {
     const root = realpathOrResolve(run.target);
+    if (git(base, ['init', '-q', '--bare', '--template=', gitDir]).status !== 0) return false;
     for (const m of patch.matchAll(/^--- a\/([^\t\n]+)/gm)) {
       const src = realpathOrResolve(path.join(root, m[1]));
+      if (/[^\x20-\x7e]/.test(m[1]) || m[1].split(/[\\/]/).some((x) => GIT_FILE.test(x))) return false;
       if (!insideDir(src, root) || !fs.statSync(src).isFile()) return false;
       writeFile(path.join(work, m[1]), fs.readFileSync(src));
     }
-    return git(work, ['apply', '--check', '-p1', patchFile], { timeout: 20000, env: { GIT_CEILING_DIRECTORIES: path.dirname(work) } }).status === 0;
-  } catch { return false; } finally { fs.rmSync(work, { recursive: true, force: true }); }
+    return git(work, ['apply', '--check', '-p1', patchFile], { timeout: 20000, env: { GIT_DIR: gitDir, GIT_WORK_TREE: work } }).status === 0;
+  } catch { return false; } finally { fs.rmSync(base, { recursive: true, force: true }); }
 }
 
 export function render(runDir) {

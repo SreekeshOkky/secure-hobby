@@ -18,8 +18,10 @@ export function splitStatements(sql) {
     if (c === '-' && d === '-') { const e = sql.indexOf('\n', i); i = e === -1 ? n : e; continue; }
     if (c === '/' && d === '*') { const e = sql.indexOf('*/', i + 2); i = e === -1 ? n : e + 2; continue; }
     if (c === "'" || c === '"') {
+      const escapes = c === "'" && /(^|[^\w$])e$/i.test(sql.slice(Math.max(0, i - 2), i)); // E'it\'s'
       i++;
       while (i < n) {
+        if (escapes && sql[i] === '\\') { i += 2; continue; }
         if (sql[i] === c) { if (sql[i + 1] === c) { i += 2; continue; } break; }
         i++;
       }
@@ -70,7 +72,9 @@ const CATALOG_REL = /^(pg_catalog\.\w+|information_schema\.\w+|pg_\w+|storage\.b
 // canned queries in providers/supabase/live.md, which pass this check.
 export function catalogOnlyViolation(sql) {
   if (typeof sql !== 'string' || !sql.trim()) return 'empty query';
-  const s = stripComments(sql).trim().replace(/;\s*$/, '');
+  // A quote inside a comment, or a comment inside a quote, could hide a table from the checks below.
+  if (/--|\/\*|\\/.test(sql)) return 'comments and backslashes are not allowed';
+  const s = sql.trim().replace(/;\s*$/, '');
   const noStrings = s.replace(/'(?:[^']|'')*'/g, "''");
   if (noStrings.includes(';')) return 'multiple statements are not allowed';
   if (/\$\w*\$/.test(noStrings)) return 'dollar-quoted bodies are not allowed';

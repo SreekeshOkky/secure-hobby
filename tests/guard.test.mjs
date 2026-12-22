@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { FIXTURES, ROOT, tempHome, node, readJSON } from './helpers.mjs';
 
 const TARGET = fs.realpathSync(path.join(FIXTURES, 'next-supabase-vuln'));
@@ -153,4 +154,50 @@ test('Glob patterns cannot leave the search path', () => {
   assert.equal(ask('Glob', { path: TARGET, pattern: '**/*.ts' }), 'allow');
   assert.equal(ask('Glob', { path: TARGET, pattern: 'app/[...slug]/*.ts' }), 'allow');
   for (const pattern of ['/etc/*', '../*', 'a/../../*', '{..,x}/*']) assert.equal(ask('Glob', { path: TARGET, pattern }), 'deny', pattern);
+});
+
+test('searches: a glob is judged on its own, and complex globs are refused quickly', () => {
+  const home = tempHome();
+  const target = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sh-glob-')));
+  fs.mkdirSync(path.join(target, '.git'));
+  for (const f of ['.env', 'prod.env', '.dev.vars', '.git/config']) fs.writeFileSync(path.join(target, f), 'A=1');
+  node(home, 'scripts/run.mjs', ['start', 'sess1', target, '--offline']);
+  const ask = (tool_name, tool_input) => JSON.parse(node(home, 'hooks/guard.mjs', [], JSON.stringify({ session_id: 'sess1', cwd: target, tool_name, tool_input })).stdout).hookSpecificOutput.permissionDecision;
+  assert.equal(ask('Grep', { path: target, pattern: '.', type: 'sql', glob: '*' }), 'deny');
+  const started = Date.now();
+  assert.equal(ask('Grep', { path: target, pattern: '.', glob: '{a,b}'.repeat(24) }), 'deny');
+  assert.ok(Date.now() - started < 3000, 'well inside the hook timeout');
+  for (const f of ['prod.env', '.dev.vars', '.git/config']) assert.equal(ask('Read', { file_path: path.join(target, f) }), 'deny', f);
+  assert.equal(ask('Grep', { path: path.join(target, '.git'), pattern: '.', glob: 'config' }), 'deny');
+});
+
+test('bash: quoting, PATH and environment tricks cannot run target code', () => {
+  const { home, runDir, ask } = setup();
+  const run = path.join(ROOT, 'scripts', 'run.mjs');
+  const up = path.relative(run, path.join(TARGET, 'evil.mjs'));
+  for (const command of [
+    `node "${run}"/${up}`, `./node ${run} end sess1`, `NODE_OPTIONS=--require=${TARGET}/p/node ${run} end sess1`, `NODE_OPTIONS=x node ${run} end sess1`,
+    `node --require ${TARGET}/x.js ${run} end sess1`, `node ${run} --quick accept ${runDir} F-001`, `node ${run} ac""cept ${runDir} F-001`, `node ${run} en? sess1`,
+    `node ${run} start sess1 /etc --live`, `node ${run}`,
+  ]) assert.equal(ask('Bash', { command }), 'deny', command);
+  assert.equal(ask('Bash', { command: `node '${run}' end "sess1"` }), 'allow');
+  node(home, 'scripts/run.mjs', ['end', 'sess1']);
+  assert.equal(ask('Bash', { command: `node ${run} start sess1 ${TARGET}` }), 'none', 'a new audit can start once the first has ended');
+});
+
+test('a damaged marker or a symlinked plugin folder does not switch the guard off', () => {
+  const { home, ask } = setup();
+  const marker = path.join(home, '.active', 'sess1.json');
+  const link = path.join(tempHome(), 'plugin');
+  fs.symlinkSync(ROOT, link);
+  const viaLink = spawnSync(process.execPath, [path.join(link, 'hooks', 'guard.mjs')], { encoding: 'utf8', env: { ...process.env, SECURE_HOBBY_HOME: home }, input: JSON.stringify({ session_id: 'sess1', cwd: TARGET, tool_name: 'Bash', tool_input: { command: 'npm install' } }) });
+  assert.match(viaLink.stdout, /"deny"/);
+  for (const text of ['', '{', 'null', '{}']) {
+    fs.writeFileSync(marker, text);
+    assert.equal(ask('Bash', { command: 'npm install' }), 'deny', text);
+    assert.equal(ask('Read', { file_path: path.join(os.tmpdir(), 'app.ts') }), 'deny', text); // the target is unknown
+  }
+  assert.equal(ask('Bash', { command: `node ${path.join(ROOT, 'scripts', 'run.mjs')} end sess1` }), 'allow');
+  node(home, 'scripts/run.mjs', ['end', 'sess1']);
+  assert.equal(ask('Bash', { command: 'npm install' }), 'none');
 });

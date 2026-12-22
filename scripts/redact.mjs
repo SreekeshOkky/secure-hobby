@@ -33,7 +33,8 @@ export const SECRET_PATTERNS = [
   { id: 'resend', re: /\bre_[A-Za-z0-9]{8,}_[A-Za-z0-9]{16,}/g, severity: 'medium', title: 'Resend API key' },
   { id: 'vercel-blob', re: /\bvercel_blob_rw_[A-Za-z0-9_]{16,}/g, severity: 'high', title: 'Vercel Blob read-write token' },
   { id: 'google-api', re: /\bAIza[0-9A-Za-z_-]{35}/g, severity: 'info', title: 'Google API key (Firebase web keys are public by design; restrict it in Google Cloud)' },
-  { id: 'private-key', re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY-----/g, severity: 'critical', title: 'Private key' },
+  // Takes the key body too. It may sit on one line, with \n written out, as in .env files.
+  { id: 'private-key', re: /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]{0,20000}?-----END (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----|[^\n]*)/g, severity: 'critical', title: 'Private key' },
   { id: 'db-url', re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss):\/\/[^:\s'"`/@]+:[^@\s'"`]{3,}@[^\s'"`]+/g, severity: 'critical', title: 'Database URL with password' },
 ];
 
@@ -42,7 +43,7 @@ export const isPlaceholder = (v) => /your[-_]|example|placeholder|changeme|dummy
 export function mask(v) {
   if (!v) return v;
   if (/^[a-z+]+:\/\//i.test(v)) return v.replace(/(:\/\/[^:/@]+:)[^@]+@/, '$1****@');
-  if (v.startsWith('-----BEGIN')) return v;
+  if (v.startsWith('-----BEGIN')) return `${/^-----BEGIN [A-Z ]+-----/.exec(v)[0]}****`;
   if (v.length <= 12) return '****';
   return `${v.slice(0, Math.min(8, Math.floor(v.length / 4)))}…${v.slice(-4)}`;
 }
@@ -54,7 +55,7 @@ export function* findSecrets(text) {
     let m;
     while ((m = p.re.exec(text))) {
       const value = m[0];
-      if (isPlaceholder(value)) continue;
+      if (p.id !== 'private-key' && isPlaceholder(value)) continue;
       const cls = p.classify ? p.classify(value) : { severity: p.severity, title: p.title };
       if (!cls) continue;
       yield { pattern: p.id, value, index: m.index, ...cls };
@@ -62,13 +63,23 @@ export function* findSecrets(text) {
   }
 }
 
-const NAMED_VALUE = /((?:["'`]?)[A-Za-z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|SERVICE_ROLE|API_KEY|APIKEY|ACCESS_KEY)[A-Za-z0-9_]*["'`]?\s*[:=]\s*["'`]?)([^\s"'`,;]{8,})/gi;
+// NAME = value for secret-looking names. A quoted value is taken up to its closing quote, so a
+// password containing # or spaces is masked whole.
+const NAMED_VALUE = /(["'`]?\b[A-Za-z0-9_]{0,60}?(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|SERVICE_ROLE|API_KEY|APIKEY|ACCESS_KEY)[A-Za-z0-9_]{0,60}["'`]?\s{0,20}[:=]\s{0,20})(?:(["'`])((?:\\.|(?!\2)[^\\\n]){8,})(\2|$)|([^\s"'`,;]{8,}))/gim;
+const REFERENCE = /^(process|import|env|Deno)\b/;
+// `token = getToken(req)` in code: masking it would corrupt suggested patches.
+const CALL = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*\(/;
 
 export function redactText(s) {
   if (typeof s !== 'string') return s;
   let out = s;
   for (const p of SECRET_PATTERNS) out = out.replace(p.re, (v) => mask(v));
-  out = out.replace(NAMED_VALUE, (all, name, value) => (value.includes('…') || value.includes('****') || /^(process|import|env|Deno)\b/.test(value) ? all : name + mask(value)));
+  out = out.replace(NAMED_VALUE, (all, name, quote, quoted, end, bare) => {
+    const value = quoted ?? bare;
+    if (value.includes('…') || value.includes('****') || REFERENCE.test(value)) return all;
+    if (bare && /=\s+$/.test(name) && CALL.test(bare)) return all;
+    return quote ? `${name}${quote}****${end}` : `${name}****`;
+  });
   return out;
 }
 

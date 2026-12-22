@@ -76,7 +76,7 @@ export async function prescan(runDir) {
       const current = new Set();
       for (const f of textFiles) if (tracked.has(f.path)) for (const s of findSecrets(read(f.path) || '')) current.add(s.value);
       const refs = ['--exclude=refs/stash', '--all'];
-      const r = git(target, ['log', ...refs, '-p', '--relative', '--no-color', '--no-show-signature', '--no-ext-diff', '--no-textconv', '-U0',
+      const r = git(target, ['-c', 'core.quotePath=false', 'log', ...refs, '-p', '--relative', '--no-color', '--no-show-signature', '--no-ext-diff', '--no-textconv', '-U0',
         '--src-prefix=a/', '--dst-prefix=b/', '-n', String(run.history), '--format=@@commit %h', '--', '.', ...HISTORY_SKIP]);
       if (r.status !== 0 && !r.stdout) return notes.push('The git history scan failed, so old commits were not checked for leaked secrets.');
       if (r.status !== 0) notes.push('The git history scan stopped early (history too large or too slow), so some old commits were not checked.');
@@ -112,7 +112,8 @@ export async function prescan(runDir) {
         const list = [...found.values()].sort((a, b) => sevRank(a.severity) - sevRank(b.severity));
         lead({
           id: rule.id, title: `${[...new Set(list.map((s) => s.title))].join(', ')} in git history`, severity: list[0].severity, file: f, line: null,
-          snippet: list[0].text.split(list[0].value).join(masked(list[0])),
+          // From an env file, keep only the name: the value may go on past what was recognized.
+          snippet: ENV_FILE.test(f) ? `${/^\s*(?:export\s+)?(\w*)/.exec(list[0].text)[1]}=${masked(list[0])}` : list[0].text.split(list[0].value).join(masked(list[0])),
           note: `${list.length} secret value(s) still in old commits (${[...new Set(list.map((s) => s.commit))].slice(0, 5).join(', ')}). Anyone with the repo can read them: rotate every one.`,
           value: list.map(masked).join(', '),
         });

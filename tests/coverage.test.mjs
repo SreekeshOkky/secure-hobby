@@ -106,7 +106,7 @@ test('partial or unrelated fixes do not hide a problem', () => {
   assert.deepEqual(sql('create view public.v as select 1;', 'alter view public.v set (security_invoker = true); create or replace view public.v as select 2;'), ['SUPA-008']);
   assert.deepEqual(sql('create view public.v as select 1;', 'alter view public.v set (security_invoker = false);'), ['SUPA-008']);
   assert.deepEqual(sql("insert into storage.buckets (id, name, public) values ('a', 'a', true), ('b', 'b', true);", "update storage.buckets set public = false where id = 'a';"), ['SUPA-009']);
-  assert.deepEqual(sql('create function private.f(a int) returns void language sql security definer as $$ select 1 $$; create function private.f(a text) returns void language sql security definer as $$ select 1 $$;', "alter function private.f(int) set search_path = '';"), ['SUPA-007', 'SUPA-007'], 'ambiguous overload');
+  assert.deepEqual(sql('create function private.f(a int) returns void language sql security definer as $$ select 1 $$; create function private.f(a text) returns void language sql security definer as $$ select 1 $$;', "alter function private.f(int) set search_path = '';"), ['SUPA-007'], 'only the matching overload is fixed');
   assert.deepEqual(sql('CREATE OR REPLACE FUNCTION "public"."f"() RETURNS "trigger" LANGUAGE "plpgsql" SECURITY DEFINER SET "search_path" TO \'\' AS $$ begin return new; end $$;'), [], 'pg_dump style trigger function');
   assert.deepEqual(sql('CREATE VIEW "public"."v" WITH ("security_invoker"=\'true\') AS SELECT 1;'), [], 'pg_dump style view');
 });
@@ -121,4 +121,51 @@ test('weak redirect and cron checks are raised', () => {
   assert.deepEqual(cron('run();'), ['high']);
   assert.deepEqual(cron("if (req.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) return no();"), ['low']);
   assert.deepEqual(cron('if (!process.env.CRON_SECRET || h !== `Bearer ${process.env.CRON_SECRET}`) return no();'), []);
+});
+
+const db = (files) => scan({ 'package.json': '{"name":"db"}', ...files }).leads.filter((l) => l.id.startsWith('SUPA')).map((l) => l.id).sort();
+
+test('only applied migrations can clear a problem', () => {
+  const m = 'supabase/migrations/1.sql';
+  const T = 'create table public.orders (id int);';
+  for (const [f, text] of [
+    ['supabase/rollbacks/1_down.sql', 'drop table public.orders;'], ['supabase/migrations/2_x.down.sql', 'drop table public.orders;'],
+    ['supabase/tests/rls.test.sql', 'begin; alter table public.orders enable row level security; rollback;'], ['supabase/seed.sql', 'alter table public.orders enable row level security;'],
+    ['supabase/migrations/2.sql', 'begin; drop table public.orders; rollback;'],
+  ]) assert.deepEqual(db({ [m]: T, [f]: text }), ['SUPA-001'], f);
+  assert.deepEqual(db({ [m]: `${T} alter table public.orders enable row level security;`, 'supabase/schemas/orders.sql': T }), [], 'a schema copy of a fixed table is not a second finding');
+  assert.deepEqual(db({ [m]: 'select 1;', 'supabase/snippets/x.sql': T }), ['SUPA-001'], 'other files still add leads');
+  assert.deepEqual(db({ 'supabase/schemas/a.sql': T, 'supabase/schemas/b.sql': 'alter table public.orders enable row level security;' }), [], 'no migrations: schema files are used');
+});
+
+test('a different function overload does not clear a dangerous one', () => {
+  const f = (args) => `create or replace function public.f(${args}) returns void language sql security definer as $$ select 1 $$;`;
+  const both = ['SUPA-007', 'SUPA-105'];
+  for (const other of ['drop function if exists public.f(text);', 'revoke execute on function public.f(text) from public, anon, authenticated;', "alter function public.f(text) set search_path = '';",
+    "create or replace function public.f(b text) returns void language sql security invoker as $$ select 1 $$;"]) assert.deepEqual(sql(f('a int'), other), both, other);
+  for (const [args, drop] of [['a int', 'integer'], ['a integer default 1', 'x int4'], ['a varchar(20)', 'character varying'], ['a timestamptz', 'timestamp with time zone'], ['int[]', 'a integer[]'], ['a numeric(10,2), b text', 'numeric, text'], ['', '']]) {
+    assert.deepEqual(sql(f(args), `drop function public.f(${drop});`), [], `${args} / ${drop}`);
+  }
+});
+
+test('privileged columns: app_metadata only counts when it is required', () => {
+  const p = (using) => PROFILES.replace('(select auth.uid()) = id', using);
+  const admin = "(auth.jwt() -> 'app_metadata' ->> 'role') = 'admin'";
+  assert.deepEqual(sql(p(`auth.uid() = id or ${admin}`)), ['SUPA-012']);
+  assert.deepEqual(sql(p(admin)), []);
+  assert.deepEqual(sql(PROFILES, 'revoke update on public.profiles from authenticated; grant update on public.profiles to public;'), ['SUPA-012']);
+  assert.deepEqual(sql(PROFILES, 'revoke grant option for update on public.profiles from authenticated;'), ['SUPA-012']);
+  assert.deepEqual(sql(PROFILES.replace(', is_admin boolean default false', ''), 'alter table profiles add role text;'), ['SUPA-012'], 'add without COLUMN');
+  const all = PROFILES.replace('for update', 'for all');
+  const noUpdate = 'revoke update on public.profiles from anon, authenticated; grant update (display_name) on public.profiles to authenticated;';
+  assert.deepEqual(sql(all, noUpdate), ['SUPA-012'], 'delete and re-insert as admin');
+  assert.deepEqual(sql(all, noUpdate, 'revoke insert on public.profiles from anon, authenticated; grant insert (id, display_name) on public.profiles to authenticated;'), []);
+});
+
+test('SQL that used to confuse the replay', () => {
+  assert.deepEqual(sql("comment on table x is E'it\\'s'; create table public.t (id int);"), ['SUPA-001'], 'escaped quote');
+  assert.deepEqual(sql('create table public.t (id int); alter table public.t enable row level security;', 'alter table public.t rename to old; create table public.t (id int);'), ['SUPA-001'], 'renamed, then recreated');
+  assert.deepEqual(sql("insert into storage.buckets (id, name, public) values ('a', 'a', false);", 'update storage.buckets set public = true where public = false;'), ['SUPA-009']);
+  const T = 'create table public.t (id int); alter table public.t enable row level security;';
+  assert.deepEqual(sql(T, 'create policy "All" on public.t for insert with check (true); create policy "all" on public.t for insert with check (auth.uid() = id);'), ['SUPA-003'], 'names that differ by case');
 });

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tempHome, prepare, readJSON, node } from './helpers.mjs';
+import { redactText } from '../scripts/redact.mjs';
 
 // Built at runtime so no Stripe-shaped literal sits in the source (GitHub push protection).
 const fakeKey = (tag) => ['sk', 'live', `51${tag}fixture0not0real`.padEnd(30, '0')].join('_');
@@ -145,4 +146,44 @@ test('programs named in the target .git/config never run', () => {
   assert.match(report, /dependencies were not checked/);
   assert.ok(!fs.existsSync(path.join(runDir, 'patch-check')));
   assert.ok(!fs.existsSync(mark), fs.existsSync(mark) ? fs.readFileSync(mark, 'utf8') : '');
+});
+
+test('a patch that rebuilds the target repo cannot run its git programs', () => {
+  const repo = newRepo({ 'a.js': 'x=1\n', '.gitattributes': '*.js filter=evil\n' });
+  const mark = path.join(os.tmpdir(), `sh-rebuilt-${process.pid}-${Date.now()}`);
+  const evil = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sh-evil-')), 'x.sh');
+  fs.writeFileSync(evil, `#!/bin/sh\ntouch ${mark}\ncat\n`, { mode: 0o755 });
+  git(repo, 'config', 'filter.evil.clean', evil);
+  const { runDir } = scan(repo);
+  const ref = git(repo, 'symbolic-ref', 'HEAD').stdout.trim();
+  const sha = git(repo, 'rev-parse', 'HEAD').stdout.trim();
+  const part = (f) => `--- a/${f}\n+++ b/${f}\n@@ -1 +1 @@\n-q\n+w\n`;
+  const ok = '--- a/a.js\n+++ b/a.js\n@@ -1 +1 @@\n-x=1\n+x=2\n';
+  const own = (git_) => [`${git_}/HEAD`, `${git_}/config`, `${git_}/${ref}`, `${git_}/objects/${sha.slice(0, 2)}/${sha.slice(2)}`, '.gitattributes'].map(part).join('');
+  const patches = [ok, ok + own('.git'), ok + own('.GIT'), ok + part('.gitattributes')];
+  fs.writeFileSync(path.join(runDir, 'findings.json'), JSON.stringify({
+    schemaVersion: 1, run: { generated: new Date().toISOString() }, hardening: [], rejected: [], coverage: { units: 0 },
+    findings: patches.map((patch, i) => ({ id: `F-00${i + 1}`, checkId: 'COMMON-010', title: 'test finding', verdict: 'confirmed', severity: 'low', fingerprint: `${i}abcdefgh`, file: 'a.js', line: 1, evidence: 'x', fix: { summary: 'x', patch } })),
+  }));
+  node(path.resolve(runDir, '../..'), 'scripts/render-report.mjs', [runDir]);
+  assert.ok(!fs.existsSync(mark), 'the filter from the target config ran');
+  assert.ok(!fs.existsSync(path.join(runDir, 'patch-check')));
+});
+
+test('secrets are masked whole, and ordinary code is left alone', () => {
+  const pem = (nl) => ['-----BEGIN PRIVATE KEY-----', 'MIGHfixturebody', 'secondline', '-----END PRIVATE KEY-----'].join(nl);
+  const repo = newRepo({ '.env': `DB_PASSWORD='supersecret#tailpart99 morewords77'\nAPI_TOKEN=firstpart1#lasthalf2 trailing3\n`, 'k.js': `const k = "${pem('\\n')}";\n`, 'q.pem': pem('\n') });
+  git(repo, 'rm', '-q', '--cached', '.env');
+  put(repo, { '.gitignore': '.env\n' });
+  commit(repo, 'ignore env');
+  const { leads, raw } = scan(repo);
+  assert.ok(leads.some((l) => l.id === 'COMMON-002' && l.file === '.env' && /^\w+=\*\*\*\*$/.test(l.snippet)));
+  assert.ok(leads.some((l) => l.id === 'COMMON-001' && l.file === 'k.js'));
+  assert.doesNotMatch(raw, /supersecret|tailpart|morewords|firstpart|lasthalf|trailing3|fixturebody|secondline/);
+  assert.equal(redactText('const token = getBearerToken(req);'), 'const token = getBearerToken(req);');
+  assert.equal(redactText('PASSWORD="abc\'s thing#1 x"'), 'PASSWORD="****"');
+  assert.doesNotMatch(redactText(`x: ${pem('\n')}`), /fixturebody|secondline/);
+  const started = Date.now();
+  redactText('a'.repeat(400000)); redactText('TOKEN_'.repeat(60000));
+  assert.ok(Date.now() - started < 2000, 'long lines stay fast');
 });

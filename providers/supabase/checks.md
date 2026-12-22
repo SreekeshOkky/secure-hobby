@@ -53,7 +53,7 @@ RLS limits **rows, not columns**. An owner-scoped UPDATE (or ALL) policy on a ta
 Confirm: the column really controls access or billing (grep where it is read). Critical if it grants admin over other users' data.
 Not a finding: a trigger or `with check` that blocks the change, a table-level `revoke update` with grants only on safe columns, or a column nobody trusts.
 **File as:** `SUPA-012` at the policy, only when the policy is limited to the owner. If it is `using (true)`, file SUPA-003.
-Fix (sql): `revoke update on public.profiles from anon, authenticated;` then `grant update (display_name, avatar_url) on public.profiles to authenticated;` with the app's own safe columns. A column-level `revoke update (is_admin)` does nothing while the table-level grant exists, and Supabase grants that by default.
+Fix (sql): `revoke update on public.profiles from anon, authenticated;` then `grant update (display_name, avatar_url) on public.profiles to authenticated;` with the app's own safe columns. If users can also insert their own row, or the policy is `for all`, they can delete the row and insert it again as admin. Then use `revoke insert, update on ... from anon, authenticated;` and `grant insert (id, display_name), update (display_name) on ... to authenticated;`. A column-level `revoke update (is_admin)` does nothing while the table-level grant exists, and Supabase grants that by default.
 
 ### SUPA-101 · Server trusts getSession() · medium/high
 `supabase.auth.getSession()` on the server reads the cookie **without verifying it**, and a forged cookie passes. Use `auth.getUser()` (or `getClaims()`) for authorization decisions in middleware (`proxy.ts` in Next.js 16+), route handlers, server actions and `hooks.server`.
