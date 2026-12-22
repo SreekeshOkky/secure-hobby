@@ -39,6 +39,8 @@ test('full pipeline produces a valid, redacted report and never touches the targ
   const merged = simulateAgents(runDir);
   assert.ok(merged.hardening >= 1, 'low candidates go to hardening');
   assert.ok(merged.batches.length >= 1);
+  const brief = readJSON(path.join(runDir, 'briefs', 'v1.json'));
+  for (const c of brief.candidates) assert.ok(brief.guidance[c.checkId]?.startsWith(`### ${c.checkId} `), `guidance for ${c.checkId}`);
 
   node(home, 'scripts/merge.mjs', ['findings', runDir]);
   assert.match(node(home, 'scripts/validate-findings.mjs', [runDir]).stdout, /valid/);

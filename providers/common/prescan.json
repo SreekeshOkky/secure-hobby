@@ -21,7 +21,7 @@
       "files": ["**/*.{ts,tsx,js,jsx,svelte}"],
       "contains": "searchParams\\.get\\(\\s*['\"](?:next|redirect|redirectTo|redirect_to|returnTo|return_to|callbackUrl|url)['\"]\\)",
       "pattern": "\\bredirect\\(|NextResponse\\.redirect\\(|Response\\.redirect\\(|location\\.href\\s*=|window\\.location\\s*=",
-      "absent": "startsWith\\(\\s*['\"]/['\"]|new URL\\([^)]*\\)\\.origin|isSafeRedirect|safeRedirect|allowedRedirect"
+      "absent": "startsWith\\(\\s*['\"]/['\"][\\s\\S]*\\$\\{\\s*(?:\\w+\\.)*origin\\s*\\}\\$\\{|\\.origin\\s*[!=]==|[!=]==\\s*[\\w.]*origin\\b|isSafeRedirect|safeRedirect|allowedRedirect"
     },
     {
       "id": "COMMON-013", "title": "Wildcard CORS", "severity": "low",

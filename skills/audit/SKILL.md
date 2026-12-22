@@ -23,6 +23,7 @@ If no target was given, ask for one (a local path or an `https://github.com/owne
 node ${CLAUDE_PLUGIN_ROOT}/scripts/run.mjs start ${CLAUDE_SESSION_ID} $ARGUMENTS
 ```
 This prints JSON with `runDir`. Call it RUN below and substitute the literal path in later commands.
+If the guard says an audit is already running, an earlier one in this session did not finish: run the `end` command from the last step, then start again.
 
 ## 2. Detect, prescan, plan (no model tokens)
 

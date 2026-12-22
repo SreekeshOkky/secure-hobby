@@ -23,7 +23,14 @@ Fix: allowlist hosts, reject private IP ranges, never forward credentials.
 
 ### COMMON-012 · Open redirect · medium
 `redirect(next)` where `next` comes from the query, common in auth callbacks. Lets attackers send users to phishing pages that look like they came from your domain.
-Fix: accept only relative paths (`next.startsWith('/') && !next.startsWith('//')`).
+Fix: use exactly this comparison, in every patch:
+```ts
+const { searchParams, origin } = new URL(request.url);
+const u = new URL(searchParams.get('next') ?? '/', origin);
+return NextResponse.redirect(u.origin === origin ? u : new URL('/', origin));
+```
+Do **not** patch it with `next.startsWith('/') && !next.startsWith('//')`: `new URL('/\\evil.com', origin)` is `https://evil.com/`. Do not rebuild the target from `u.pathname` either, because `https://your.app//evil.com` gets through.
+Not a finding: code that checks for the leading `/` and then prefixes its own origin as text (`` `${origin}${next}` ``).
 
 ### COMMON-013 · Wildcard CORS · low/medium
 `*` is fine for public, unauthenticated, read-only data. It is a finding when combined with credentials or cookie auth, or when the endpoint performs privileged actions with a server key.

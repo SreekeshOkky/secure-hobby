@@ -68,6 +68,7 @@ export function mergeCandidates(runDir) {
       architecture: path.join(runDir, 'architecture.md'),
       severityGuide: path.join(PLUGIN_ROOT, 'skills', 'audit', 'references', 'SEVERITY.md'),
       checklists: [...new Set(b.candidates.map((c) => (c.checkId || '').split('-')[0]))].map(packFor).filter(Boolean),
+      guidance: Object.fromEntries([...new Set(b.candidates.map((c) => c.checkId))].map((id) => [id, checkSection(id)]).filter(([, text]) => text)),
       candidates: b.candidates,
       output: path.join(runDir, 'verdicts', `${b.id}.json`),
     });
@@ -79,6 +80,14 @@ export function mergeCandidates(runDir) {
 function packFor(prefix) {
   const p = loadProviders().find((x) => x.checkPrefix === prefix);
   return p ? path.join(p.dir, p.checks || 'checks.md') : null;
+}
+
+// The checklist section for one check ID. It goes into the brief itself, because verifiers
+// that only got the file path tended to write fixes from memory.
+export function checkSection(id) {
+  const file = packFor(String(id || '').split('-')[0]);
+  if (!file) return null;
+  return fs.readFileSync(file, 'utf8').split(/^(?=### )/m).find((s) => s.startsWith(`### ${id} `))?.trim() || null;
 }
 
 export function mergeFindings(runDir) {

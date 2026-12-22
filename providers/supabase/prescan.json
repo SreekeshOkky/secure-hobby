@@ -37,7 +37,7 @@
       "files": [
         "{app,src/app}/**/*.{ts,tsx,js}",
         "{pages,src/pages}/api/**/*.{ts,js}",
-        "{middleware,src/middleware}.{ts,js}",
+        "{middleware,src/middleware,proxy,src/proxy}.{ts,js}",
         "src/hooks.server.{ts,js}",
         "src/routes/**/+*.server.{ts,js}",
         "src/routes/**/+server.{ts,js}",

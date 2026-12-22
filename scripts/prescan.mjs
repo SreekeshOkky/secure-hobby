@@ -7,15 +7,25 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  loadRun, readJSON, readText, writeJSON, writeFile, matchAny, matchGlob, lineIndex, lineAt, git, gitInfo,
+  loadRun, readJSON, readText, writeJSON, writeFile, matchAny, matchGlob, matchRooted, lineIndex, lineAt, git, gitInfo,
   isTextCandidate, sevRank, cmpVersion, die, isMain, PLUGIN_ROOT,
 } from './lib.mjs';
-import { findSecrets, mask, redactText } from './redact.mjs';
+import { findSecrets, isPlaceholder, mask, redactText } from './redact.mjs';
 import * as sql from './sql.mjs';
 import { scanDeps } from './deps.mjs';
 
 const ENV_FILE = /(^|\/)\.env(\.[\w.-]+)?$/;
 const ENV_EXAMPLE = /\.(example|sample|template|dist|defaults)$/;
+const HISTORY_SKIP = ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', '*.min.js', '*.map', 'node_modules/**']
+  .map((g) => `:(exclude,glob)**/${g}`);
+
+// Returns the value of a secret-looking KEY=value line, or null.
+function envSecret(line) {
+  const m = /^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*["']?([^"'\s#]{8,})/.exec(line);
+  if (!m || !/SECRET|TOKEN|PASSW|PRIVATE|SERVICE_ROLE|API_?KEY|ACCESS_KEY/i.test(m[1])) return null;
+  if (/PUBLIC|ANON|PUBLISHABLE/i.test(m[1].replace(/^(NEXT_PUBLIC|PUBLIC)_(?=.*(SECRET|SERVICE_ROLE|PRIVATE))/i, '')) || isPlaceholder(m[2])) return null;
+  return m[2];
+}
 
 export async function prescan(runDir) {
   const run = loadRun(runDir);
@@ -59,24 +69,54 @@ export async function prescan(runDir) {
       }
     },
     'git-history'(rule) {
-      if (!tracked || !run.history) return;
+      if (!tracked) return notes.push('No git repository found, so git history was not checked for leaked secrets.');
+      if (!run.history) return notes.push('Git history was not checked for leaked secrets (--history 0).');
+      // Only values in files committed today are already reported by COMMON-001. A value that
+      // also sits in a local, ignored .env is still leaked if an old commit contains it.
       const current = new Set();
-      for (const f of textFiles) for (const s of findSecrets(read(f.path) || '')) current.add(s.value);
-      const r = git(target, ['log', '-p', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '-n', String(run.history), '--format=@@commit %h']);
-      if (r.status !== 0) return notes.push('git history scan failed');
+      for (const f of textFiles) if (tracked.has(f.path)) for (const s of findSecrets(read(f.path) || '')) current.add(s.value);
+      const refs = ['--exclude=refs/stash', '--all'];
+      const r = git(target, ['-c', 'core.quotePath=false', 'log', ...refs, '-p', '--relative', '--no-color', '--no-show-signature', '--no-ext-diff', '--no-textconv', '-U0',
+        '--src-prefix=a/', '--dst-prefix=b/', '-n', String(run.history), '--format=@@commit %h', '--', '.', ...HISTORY_SKIP]);
+      if (r.status !== 0 && !r.stdout) return notes.push('The git history scan failed, so old commits were not checked for leaked secrets.');
+      if (r.status !== 0) notes.push('The git history scan stopped early (history too large or too slow), so some old commits were not checked.');
+      const total = Number(git(target, ['rev-list', '--count', ...refs, '--', '.']).stdout) || 0;
+      if (total > run.history) notes.push(`Git history: checked the newest ${run.history} of ${total} commits. Use --history ${total} to check them all.`);
+      if (git(target, ['rev-parse', '--is-shallow-repository']).stdout?.trim() === 'true') notes.push('Git history: this is a shallow clone, so older commits were not checked.');
+
+      const byFile = new Map(); // one lead per file, so several keys in one file are not merged away later
       let commit = '';
       let file = '';
+      let inHeader = false;
       for (const ln of r.stdout.split('\n')) {
         if (ln.startsWith('@@commit ')) { commit = ln.slice(9); continue; }
-        if (ln.startsWith('+++ ')) { file = ln.replace(/^\+\+\+ (b\/)?/, ''); continue; }
+        if (ln.startsWith('diff --git ')) { inHeader = true; continue; }
+        if (ln.startsWith('@@ ')) { inHeader = false; continue; }
+        if (inHeader) { if (ln.startsWith('+++ ')) file = ln.slice(4).replace(/^"?b\//, '').replace(/["\t]+$/, ''); continue; }
         if (!ln.startsWith('+')) continue;
-        for (const s of findSecrets(ln)) {
-          if (current.has(s.value)) continue;
-          lead({
-            id: rule.id, title: `${s.title} in git history`, severity: s.severity, file, line: null,
-            snippet: ln.slice(1).trim(), note: `Removed from the code but still in commit ${commit}. Anyone with the repo can read it: rotate the key.`, value: mask(s.value),
-          });
+        const text = ln.slice(1);
+        const hits = [...findSecrets(text)].filter((s) => !current.has(s.value));
+        // Env files often hold passwords with no recognizable format, so go by the variable name.
+        if (!hits.length && ENV_FILE.test(file) && !ENV_EXAMPLE.test(file) && !tracked.has(file)) {
+          const value = envSecret(text);
+          if (value) hits.push({ value, severity: 'high', title: 'Secret value from an environment file', hide: true });
         }
+        for (const s of hits) {
+          if (!byFile.has(file)) byFile.set(file, new Map());
+          if (!byFile.get(file).has(s.value)) byFile.get(file).set(s.value, { ...s, commit, text: text.trim() });
+        }
+      }
+      // A key's prefix helps to identify it; part of a password only helps to guess it.
+      const masked = (s) => (s.hide ? '****' : mask(s.value));
+      for (const [f, found] of byFile) {
+        const list = [...found.values()].sort((a, b) => sevRank(a.severity) - sevRank(b.severity));
+        lead({
+          id: rule.id, title: `${[...new Set(list.map((s) => s.title))].join(', ')} in git history`, severity: list[0].severity, file: f, line: null,
+          // From an env file, keep only the name: the value may go on past what was recognized.
+          snippet: ENV_FILE.test(f) ? `${/^\s*(?:export\s+)?(\w*)/.exec(list[0].text)[1]}=${masked(list[0])}` : list[0].text.split(list[0].value).join(masked(list[0])),
+          note: `${list.length} secret value(s) still in old commits (${[...new Set(list.map((s) => s.commit))].slice(0, 5).join(', ')}). Anyone with the repo can read them: rotate every one.`,
+          value: list.map(masked).join(', '),
+        });
       }
     },
     'env-files'(rule) {
@@ -87,22 +127,24 @@ export async function prescan(runDir) {
       }
     },
     'dep-version'(rule, provider) {
-      const v = inv.deps[rule.package];
-      if (!v || (rule.requiresFile && !inv.files.some((f) => matchGlob(f.path, rule.requiresFile)))) return;
-      const ver = String(v).replace(/^[^\d]*/, '');
-      if (!/^\d/.test(ver)) return;
-      const hit = rule.ranges.find(([lo, hi]) => cmpVersion(ver, lo) >= 0 && cmpVersion(ver, hi) < 0);
-      if (hit) lead({ id: rule.id, provider, title: rule.title, severity: rule.severity, file: 'package.json', snippet: `${rule.package}@${v}`, note: `${rule.note || ''} Fixed in ${hit[1]}.`.trim() });
+      for (const { root, deps } of inv.packages) {
+        const v = deps[rule.package];
+        if (!v || (rule.requiresFile && !inv.files.some((f) => matchRooted(f.path, rule.requiresFile, [root])))) continue;
+        const ver = String(v).replace(/^[^\d]*/, '');
+        if (!/^\d/.test(ver)) continue;
+        const hit = rule.ranges.find(([lo, hi]) => cmpVersion(ver, lo) >= 0 && cmpVersion(ver, hi) < 0);
+        if (hit) lead({ id: rule.id, provider, title: rule.title, severity: rule.severity, file: `${root}package.json`, snippet: `${rule.package}@${v}`, note: `${rule.note || ''} Fixed in ${hit[1]}.`.trim() });
+      }
     },
   };
 
-  const runRegex = (rule, provider, files) => {
+  const runRegex = (rule, provider, files, roots) => {
     const flags = rule.flags || '';
     const contains = rule.contains ? new RegExp(rule.contains, `m${flags}`) : null;
     const absent = rule.absent ? new RegExp(rule.absent, `m${flags}`) : null;
     const pattern = rule.pattern ? new RegExp(rule.pattern, `gm${flags}`) : null;
     for (const rel of files) {
-      if (matchAny(rel, rule.exclude)) continue;
+      if (matchRooted(rel, rule.exclude, roots)) continue;
       const text = read(rel);
       if (!text || (contains && !contains.test(text)) || (absent && absent.test(text))) continue;
       const lineOf = lineIndex(text);
@@ -127,8 +169,8 @@ export async function prescan(runDir) {
       if (type === 'regex') {
         const files = rule.surface
           ? (p.surfaces[rule.surface]?.files || [])
-          : textFiles.filter((f) => matchAny(f.path, rule.files)).map((f) => f.path);
-        runRegex(rule, p.id, files);
+          : textFiles.filter((f) => matchRooted(f.path, rule.files, p.roots)).map((f) => f.path);
+        runRegex(rule, p.id, files, p.roots);
       } else if (builtins[type]) builtins[type](rule, p.id);
       else notes.push(`unknown rule type ${type} in ${p.id}`);
     }

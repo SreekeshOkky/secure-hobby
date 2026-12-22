@@ -2,7 +2,7 @@
   "id": "sveltekit",
   "name": "SvelteKit",
   "kind": "framework",
-  "version": "1",
+  "version": "2",
   "checkPrefix": "SVELTE",
   "detect": { "files": ["svelte.config.{js,ts}"], "deps": ["@sveltejs/kit"] },
   "surfaces": {

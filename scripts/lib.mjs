@@ -84,6 +84,10 @@ export function matchGlob(rel, glob) {
 }
 export const matchAny = (rel, globs) => [].concat(globs || []).some((g) => matchGlob(rel, g));
 
+// Same, but the globs may also be relative to any app root, so "app/**" finds apps/web/app/**
+// in a monorepo. Roots are '' or end with a slash.
+export const matchRooted = (rel, globs, roots) => (roots?.length ? roots : ['']).some((r) => rel.startsWith(r) && matchAny(rel.slice(r.length), globs));
+
 export function insideDir(child, parent) {
   const rel = path.relative(parent, child);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
@@ -152,23 +156,29 @@ export function lineIndex(text) {
     return lo + 1;
   };
 }
-export const lineAt = (text, line) => (text.split('\n')[line - 1] || '').trim().slice(0, 200);
+export const lineAt = (text, line) => (text.split('\n')[line - 1] || '').trim().slice(0, 4000); // callers redact first, then shorten
 
-// git with the target's own hooks, fsmonitor and LFS filters disabled.
+// git with everything the target's own .git/config could use to run a program
+// disabled: hooks, fsmonitor, signature checks (gpg.program) and lazy fetches
+// (ssh commands, ext:: remotes). Callers that print diffs must also pass
+// --no-ext-diff --no-textconv.
 export function git(target, args, opts = {}) {
-  return spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', target, ...args], {
+  return spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'log.showSignature=false', '-C', target, ...args], {
     encoding: 'utf8',
     maxBuffer: 128 * 1024 * 1024,
     timeout: opts.timeout || 120000,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', GIT_CONFIG_NOSYSTEM: '1' },
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'none', GIT_NO_LAZY_FETCH: '1', ...opts.env },
   });
 }
-export const isGitRepo = (target) => fs.existsSync(path.join(target, '.git'));
+// Also true for a subfolder of a repo (for example ./apps/web in a monorepo).
+export const isGitRepo = (target) => git(target, ['rev-parse', '--is-inside-work-tree']).stdout?.trim() === 'true';
 export function gitInfo(target) {
   if (!isGitRepo(target)) return { tracked: null, ignored: () => false };
   const t = git(target, ['ls-files', '-z']);
   const ig = git(target, ['ls-files', '-z', '-o', '-i', '--exclude-standard', '--directory']);
   const tracked = t.status === 0 ? new Set(t.stdout.split('\0').filter(Boolean)) : null;
+  // An unrelated parent repo that tracks nothing in this folder says nothing about it.
+  if (tracked && !tracked.size && !fs.existsSync(path.join(target, '.git'))) return { tracked: null, ignored: () => false };
   const ignoredList = ig.status === 0 ? ig.stdout.split('\0').filter(Boolean) : [];
   const ignored = (rel) => ignoredList.some((p) => (p.endsWith('/') ? rel.startsWith(p) : rel === p));
   return { tracked, ignored };
@@ -212,4 +222,5 @@ export function cmpVersion(a, b) {
   return 0;
 }
 
-export const isMain = (url) => !!process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(url);
+// Real paths, so a plugin folder reached through a symlink still counts (the guard relies on this).
+export const isMain = (url) => !!process.argv[1] && realpathOrResolve(process.argv[1]) === realpathOrResolve(fileURLToPath(url));

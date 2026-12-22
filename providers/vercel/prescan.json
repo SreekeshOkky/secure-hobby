@@ -6,6 +6,13 @@
       "absent": "CRON_SECRET|verifySignature|x-vercel-signature"
     },
     {
+      "id": "VERCEL-001", "title": "Cron check can be passed with \"Bearer undefined\" if CRON_SECRET is not set", "severity": "low", "scope": "file",
+      "surface": "cron", "flags": "i",
+      "pattern": "`Bearer \\$\\{process\\.env\\.CRON_SECRET\\}`",
+      "absent": "!\\s*(?:process\\.env\\.)?(?:CRON_?)?SECRET\\b",
+      "note": "Reject the request when CRON_SECRET is missing, and confirm it is set for Production in Vercel."
+    },
+    {
       "id": "VERCEL-008", "title": "Vercel storage token exposed to the browser", "severity": "high",
       "files": ["**/*.{ts,tsx,js,jsx,svelte}", "**/.env*"],
       "pattern": "(?:NEXT_PUBLIC_|VITE_|(?<![A-Z_])PUBLIC_)[A-Z0-9_]*(?:BLOB_READ_WRITE|KV_REST_API_TOKEN|EDGE_CONFIG_TOKEN|POSTGRES_PASSWORD|POSTGRES_URL)"
