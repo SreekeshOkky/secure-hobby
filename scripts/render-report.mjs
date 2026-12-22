@@ -44,6 +44,10 @@ export function render(runDir) {
   const bySev = (s) => confirmed.filter((f) => f.severity === s).length;
   L.push('## Summary', '', '| Critical | High | Medium | Low | Needs validation | Hardening notes |', '|---|---|---|---|---|---|');
   L.push(`| ${bySev('critical')} | ${bySev('high')} | ${bySev('medium')} | ${bySev('low') + bySev('info')} | ${needs.length} | ${doc.hardening.length} |`, '');
+  const ledger = readJSON(path.join(runDir, 'coverage-ledger.json'), {});
+  const files = [...new Set((ledger.units || []).filter((u) => u.status === 'unfinished').flatMap((u) => u.files))].sort();
+  if (files.length) L.push(`**⚠️ Incomplete review:** ${files.length} file(s) were not fully reviewed, so this is not an all-clear. See Coverage.`, '');
+  else if (run.mode === 'quick') L.push('**Quick mode:** no agent searched the code. Only the pattern scan\'s warnings were checked.', '');
   if (!confirmed.length) L.push('No confirmed vulnerabilities. Review the items below that need validation.', '');
 
   if (confirmed.length) L.push('## Fix these first', '');
@@ -78,10 +82,8 @@ export function render(runDir) {
   const c = doc.coverage;
   L.push('## Coverage', '', `Units: ${c.units} · hunted ${c.hunted} · unchanged since last run ${c.unchanged} · skipped ${c.skipped} · not finished ${c.unfinished || 0} · carried findings ${c.carried} · accepted risks ${c.accepted} · candidates rejected by the verifier ${doc.rejected.length}`, '');
   if (c.skipped) L.push('Skipped units are listed in `coverage-ledger.json`. Run with `--deep` to hunt them too.', '');
-  const ledger = readJSON(path.join(runDir, 'coverage-ledger.json'), {});
-  const files = [...new Set((ledger.units || []).filter((u) => u.status === 'unfinished').flatMap((u) => u.files))].sort();
   if (files.length) {
-    L.push(`**${files.length} file(s) were not fully reviewed.** The next run picks them up again:`, '');
+    L.push(`**${files.length} file(s) were not fully reviewed.** The next run without \`--quick\` picks them up again:`, '');
     for (const f of files.slice(0, MAX_LISTED)) L.push(`- \`${f}\``);
     if (files.length > MAX_LISTED) L.push(`- and ${files.length - MAX_LISTED} more, listed as \`unfinished\` in \`coverage-ledger.json\``);
     L.push('');

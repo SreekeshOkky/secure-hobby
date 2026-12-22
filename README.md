@@ -86,9 +86,9 @@ node scripts/eval.mjs ~/.secure-hobby/next-supabase-vuln/run-1
 - Surfaces have priorities. `low` surfaces (all pages, all client components) are hunted only if a lead points there, or with `--deep`.
 - Thin orchestrator: each agent gets a brief **file path**, not pasted code, and returns a one-line `DONE`.
 - Independent verification runs only for medium+ candidates. Low and info go straight to hardening notes.
-- Incremental: unchanged units (by content hash) are not re-hunted, and their verdicts carry over. Accepted risks are never re-verified.
-- Big projects: up to 6 hunters run at a time, with about 120 KB of code each. What does not fit, or what a hunter did not finish, goes to another round. Code counts as reviewed only when a hunter reports it finished.
-- Cost gate: on big repos (more than 2k source files, or too much code for one round, about 720 KB) it shows an estimate and asks first.
+- Incremental: unchanged units (by content hash) are not re-hunted, and their verdicts carry over. Accepted risks are never re-verified; an acceptance covers one finding, not its neighbours.
+- Big projects: up to 6 hunters run at a time, with about 120 KB of code and at most 60 files each. What does not fit, or what a hunter did not finish, goes to another round. Code counts as reviewed only when a hunter reports it finished.
+- Cost gate: on big repos (more than 2k source files, or more than one round of hunters, about 720 KB or 360 files) it shows an estimate and asks first. It asks again if there are more than 12 batches of candidates to verify.
 - The guard rejects attempts to run a subagent on a pricier model than its default. Only `--deep` verifiers may use opus.
 
 | Mode | Agents | Typical use |

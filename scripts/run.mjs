@@ -77,7 +77,8 @@ function accept() {
   if (!f) die(`no finding ${id} in ${runDir}`);
   const file = assertWritable(path.join(run.repoDir, 'accepted.json'));
   const list = readJSON(file, []);
-  list.push({ fingerprint: f.fingerprint, checkId: f.checkId, file: f.file, reason: why.join(' ') || 'accepted', date: new Date().toISOString() });
+  const { checkId, file: where, line, evidence } = f.origin || f;
+  list.push({ fingerprint: f.fingerprint, checkId, file: where, line: line ?? null, evidence: evidence || '', reason: why.join(' ') || 'accepted', date: new Date().toISOString() });
   writeJSON(file, list);
   console.log(`accepted ${id} (${f.checkId}); later runs will skip it`);
 }

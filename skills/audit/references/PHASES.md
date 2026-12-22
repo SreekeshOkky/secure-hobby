@@ -22,7 +22,9 @@ Modes:
 - default: high-priority surfaces, plus low-priority units that have a lead.
 - `--deep`: every surface, plus opus verifiers for critical candidates.
 
-Unit status: `pending` until a hunter lists the unit under `done`, then `hunted`. A unit that is not finished is tried once more in a smaller batch. After two attempts, or after two rounds in a row in which nothing was finished, it is `unfinished`: its prescan leads go to the verifiers, earlier findings in its files are kept as needs-validation, the report lists its files, and the next run hunts it again.
+Unit status: `pending` until a hunter lists the unit under `done`, then `hunted`. A unit that is not finished is tried once more, in a batch at most half the size of the one that failed (unless it was alone in it). After two attempts, or after two rounds in a row in which nothing was finished, it is `unfinished`: its prescan leads go to the verifiers, the report lists its files, and the next run that hunts (not `--quick`) tries it again.
+
+Earlier findings that were not reported again: kept as they are if their unit is `unchanged`, dropped if it was `hunted`, and turned into needs-validation if it was `unfinished` or `skipped`. Old and new findings are paired one to one, so one finding never hides another (`match.mjs`).
 
 Incremental: units whose hash (file contents + pack version) matches the prior run are `unchanged`. They are not hunted, and their findings are carried forward.
 

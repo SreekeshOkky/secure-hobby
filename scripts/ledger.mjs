@@ -9,11 +9,13 @@
 // Every agent gets a small JSON brief file; the orchestrator only passes its path.
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadRun, readJSON, writeJSON, matchAny, isTextCandidate, SOURCE_EXT, fileHash, sha256, parseArgs, die, isMain, PLUGIN_ROOT } from './lib.mjs';
+import { loadRun, readJSON, writeJSON, matchAny, isTextCandidate, SOURCE_EXT, fileHash, sha256, targetHash, refreshMarker, parseArgs, die, isMain, PLUGIN_ROOT } from './lib.mjs';
+import { unitsFor } from './match.mjs';
 
 const UNIT_MAX_FILES = 15;
 const UNIT_MAX_BYTES = 60 * 1024;
 const HUNTER_TARGET_BYTES = 120 * 1024;
+const HUNTER_MAX_FILES = 60; // a hunter has 40 turns, however small the files are
 const MAX_ATTEMPTS = 2; // per unit
 const MAX_STALLED_ROUNDS = 2; // rounds in a row in which no hunter finished anything
 // Ledgers without this version marked units as hunted before anyone had looked at them.
@@ -57,11 +59,24 @@ export function buildLedger(runDir, maxHunters = 6) {
     }
   }
 
+  // Earlier findings need another look when their code changed, even in low-priority units, and
+  // also when a unit's hunter filed the finding in a file outside the unit.
+  const recheck = new Set();
+  const moved = new Set();
+  const priorDoc = run.prior ? readJSON(path.join(run.prior, 'findings.json'), {}) : {};
+  for (const f of [...(priorDoc.findings || []), ...(priorDoc.hardening || [])]) {
+    if (f.source === 'live') continue;
+    const { holding, own } = unitsFor(units, f);
+    for (const u of own ? [own] : holding) recheck.add(u.id);
+    if (own && !holding.length && f.fileHash !== targetHash(run.target, f.file)) moved.add(own.id);
+  }
   for (const u of units) {
     const prev = priorUnits.get(u.id);
-    if (prev && prev.hash === u.hash && ['hunted', 'unchanged'].includes(prev.status)) u.status = 'unchanged';
-    else if (run.mode === 'quick') u.status = 'skipped:quick-mode';
-    else if (run.mode === 'default' && u.priority === 'low' && !u.leads.length) u.status = 'skipped:low-priority-no-leads';
+    // Still to be reviewed from an earlier run. Kept through --quick runs, which hunt nothing.
+    const owed = !!prev && (prev.status === 'unfinished' || !!prev.owed);
+    if (prev && !moved.has(u.id) && prev.hash === u.hash && ['hunted', 'unchanged'].includes(prev.status)) u.status = 'unchanged';
+    else if (run.mode === 'quick') { u.status = 'skipped:quick-mode'; if (owed) u.owed = true; }
+    else if (run.mode === 'default' && u.priority === 'low' && !u.leads.length && !owed && !recheck.has(u.id)) u.status = 'skipped:low-priority-no-leads';
   }
 
   const pendingBytes = units.filter((u) => u.status === 'pending').reduce((a, u) => a + u.bytes, 0);
@@ -69,9 +84,11 @@ export function buildLedger(runDir, maxHunters = 6) {
   if (inv.sourceFileCount > GATE_SOURCE_FILES) gateReasons.push(`${inv.sourceFileCount} source files (> ${GATE_SOURCE_FILES})`);
   if (pendingBytes > GATE_BYTES) gateReasons.push(`${Math.round(pendingBytes / 1024)} KB to hunt (> ${GATE_BYTES / 1024} KB)`);
   const ledger = { version: LEDGER_VERSION, generated: new Date().toISOString(), mode: run.mode, maxHunters, round: 0, stalled: 0, units, batches: [] };
+  // Plan everything on a copy, as if every hunter finished, to know the real number of rounds.
+  const plan = structuredClone(ledger);
+  while (planRound(plan).length) for (const u of plan.units) if (u.attempts) u.status = 'hunted';
+  const { round: rounds, batches: { length: hunters } } = plan;
   const first = planRound(ledger);
-  const hunters = Math.max(first.length, Math.ceil(pendingBytes / HUNTER_TARGET_BYTES));
-  const rounds = first.length ? Math.max(Math.ceil(hunters / maxHunters), units.some((u) => u.status === 'pending' && !u.attempts) ? 2 : 1) : 0;
   if (rounds > 1) gateReasons.push(`needs about ${hunters} hunters, in ${rounds} or more rounds of up to ${maxHunters}`);
   ledger.estimate = { hunters, rounds, huntTokens: Math.round(pendingBytes / 3.5 * 1.4 + hunters * 15000), model: 'sonnet' };
   ledger.gate = gateReasons.length ? { confirm: true, reasons: gateReasons } : { confirm: false };
@@ -85,36 +102,45 @@ export function buildLedger(runDir, maxHunters = 6) {
   writeJSON(path.join(runDir, 'coverage-ledger.json'), ledger);
   writeSharedBriefs(runDir, run, inv);
   writeHunterBriefs(runDir, run, leads, ledger, first);
+  refreshMarker(runDir);
   return ledger;
 }
 
 // Greedy bin packing of pending units into at most maxHunters batches, keeping a pack's units
 // together where possible so each hunter loads few checklists. What does not fit waits for the
-// next round. Units that were not finished before go first, in batches half the size.
+// next round. Units that were not finished before go first, in batches at most half the size of the
+// one that failed. (A unit that was alone in its batch is simply tried again.)
 function planRound(ledger) {
   const pending = ledger.units.filter((u) => u.status === 'pending')
     .sort((a, b) => b.attempts - a.attempts || a.provider.localeCompare(b.provider) || b.bytes - a.bytes);
   if (!pending.length) return [];
   ledger.round++;
-  const target = (u) => (u.attempts ? HUNTER_TARGET_BYTES / 2 : HUNTER_TARGET_BYTES);
-  const batches = [];
-  const open = () => {
-    const b = { id: `h${ledger.batches.length + batches.length + 1}`, round: ledger.round, units: [], providers: new Set(), bytes: 0, limit: 0 };
-    batches.push(b);
-    return b;
+  const limit = (u) => {
+    const failed = u.attempts ? ledger.batches.findLast((b) => b.units.includes(u.id)) : null;
+    if (!failed) return { bytes: HUNTER_TARGET_BYTES * 1.25, files: HUNTER_MAX_FILES };
+    return { bytes: Math.min(HUNTER_TARGET_BYTES * 0.625, failed.bytes / 2), files: Math.min(HUNTER_MAX_FILES, failed.files) / 2 };
   };
-  const wanted = Math.ceil(pending.reduce((a, u) => a + u.bytes / target(u), 0));
+  const batches = [];
+  const open = () => { batches.push({ id: '', round: ledger.round, units: [], providers: new Set(), bytes: 0, files: 0, limit: null }); return batches.at(-1); };
+  const wanted = Math.max(
+    Math.ceil(pending.reduce((a, u) => a + u.bytes, 0) / HUNTER_TARGET_BYTES),
+    Math.ceil(pending.reduce((a, u) => a + u.files.length, 0) / HUNTER_MAX_FILES),
+  );
   for (let i = 0; i < Math.min(ledger.maxHunters, Math.max(1, wanted)); i++) open();
   for (const u of pending) {
-    const fit = batches.filter((b) => !b.units.length || b.bytes + u.bytes <= b.limit);
+    const l = limit(u);
+    const fits = (b) => !b.units.length
+      || (b.bytes + u.bytes <= Math.min(b.limit.bytes, l.bytes) && b.files + u.files.length <= Math.min(b.limit.files, l.files));
+    const fit = batches.filter(fits);
     if (!fit.length && batches.length < ledger.maxHunters) fit.push(open());
     if (!fit.length) continue;
     const same = fit.filter((b) => b.providers.has(u.provider));
     const b = (same.length ? same : fit).sort((x, y) => x.bytes - y.bytes)[0];
-    if (!b.units.length) b.limit = target(u) * 1.25;
+    b.limit = b.limit ? { bytes: Math.min(b.limit.bytes, l.bytes), files: Math.min(b.limit.files, l.files) } : l;
     b.units.push(u.id);
     b.providers.add(u.provider);
     b.bytes += u.bytes;
+    b.files += u.files.length;
   }
   const used = batches.filter((b) => b.units.length).map(({ limit, ...b }, i) => ({ ...b, id: `h${ledger.batches.length + i + 1}`, providers: [...b.providers] }));
   const assigned = new Set(used.flatMap((b) => b.units));
@@ -149,6 +175,7 @@ export function nextRound(runDir) {
   const batches = planRound(ledger);
   writeJSON(file, ledger);
   writeHunterBriefs(runDir, loadRun(runDir), leads, ledger, batches);
+  refreshMarker(runDir);
   return { ledger, batches };
 }
 
