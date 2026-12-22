@@ -18,10 +18,11 @@ Fix (sql): `alter table public.<t> enable row level security;` plus owner polici
 
 ### SUPA-003 · Permissive policy `using (true)` / `with check (true)` · medium/high
 On select: fine only for genuinely public data. On insert, update, delete or all: anyone in the role can write any row (high when `to anon` or `to public`).
-Fix: scope it to the owner with `(select auth.uid()) = user_id`.
+Fix: scope it to the owner with `(select auth.uid()) = user_id`. If the table also has a column like `is_admin` or `role`, that is not enough: apply the SUPA-012 fix as well.
 
 ### SUPA-004 · Ownership checks wrong or missing · high
-Policies that compare the wrong column, use `auth.uid() is not null` (any logged-in user) when the data is per-user, or UPDATE policies without `with check`. Without `with check`, a user can set `user_id` to someone else or move rows between tenants.
+Policies that compare the wrong column, use `auth.uid() is not null` (any logged-in user) when the data is per-user, or UPDATE policies whose `with check` is looser than `using`, so a user can set `user_id` to someone else or move rows between tenants.
+Not a finding: an UPDATE policy with no `with check`. Postgres then applies the `using` expression to the new row too.
 
 ### SUPA-005 · Authorization from user_metadata · high
 `auth.jwt() -> 'user_metadata'` or `raw_user_meta_data` is **editable by the user** (`supabase.auth.updateUser({ data: { role: 'admin' } })`). Use `app_metadata`, which only the service role can set, or a roles table.
@@ -47,8 +48,15 @@ Fix: make the bucket private and use signed URLs, with owner policies such as `(
 ### SUPA-011 · Edge function: service role + wildcard CORS · medium
 Any website can call it from a victim's browser. Check what the function lets the caller do with admin rights.
 
+### SUPA-012 · Users can edit their own privileged columns · high
+RLS limits **rows, not columns**. An owner-scoped UPDATE (or ALL) policy on a table with `is_admin`, `role`, `plan`, `credits` or similar lets a user promote themselves: `supabase.from('profiles').update({ is_admin: true }).eq('id', myId)`. Check INSERT too, if users create their own row.
+Confirm: the column really controls access or billing (grep where it is read). Critical if it grants admin over other users' data.
+Not a finding: a trigger or `with check` that blocks the change, a table-level `revoke update` with grants only on safe columns, or a column nobody trusts.
+**File as:** `SUPA-012` at the policy, only when the policy is limited to the owner. If it is `using (true)`, file SUPA-003.
+Fix (sql): `revoke update on public.profiles from anon, authenticated;` then `grant update (display_name, avatar_url) on public.profiles to authenticated;` with the app's own safe columns. A column-level `revoke update (is_admin)` does nothing while the table-level grant exists, and Supabase grants that by default.
+
 ### SUPA-101 · Server trusts getSession() · medium/high
-`supabase.auth.getSession()` on the server reads the cookie **without verifying it**, and a forged cookie passes. Use `auth.getUser()` (or `getClaims()`) for authorization decisions in middleware, route handlers, server actions and `hooks.server`.
+`supabase.auth.getSession()` on the server reads the cookie **without verifying it**, and a forged cookie passes. Use `auth.getUser()` (or `getClaims()`) for authorization decisions in middleware (`proxy.ts` in Next.js 16+), route handlers, server actions and `hooks.server`.
 
 ### SUPA-102 · Authorization only in the UI · high
 Admin pages hidden by a client-side check, while the underlying table, RPC or route has no RLS or server check. Confirm by tracing the data call: if the anon key plus the user's JWT can perform it directly, it is a finding.
@@ -60,7 +68,8 @@ Admin pages hidden by a client-side check, while the underlying table, RPC or ro
 Users can sign up with addresses they don't own. A higher risk if the app trusts the email for authorization.
 
 ### SUPA-105 · RPC exposed to anon / privileged functions · medium/high
-Functions in exposed schemas are callable via `/rest/v1/rpc/<fn>`. A definer function that does not check `auth.uid()` lets anyone run it with owner rights. Fix: `revoke execute on function f from anon, public;` plus auth checks inside.
+Functions in exposed schemas are callable via `/rest/v1/rpc/<fn>`. A definer function that does not check `auth.uid()` lets anyone run it with owner rights. Not a finding: functions that `returns trigger`, which cannot be called through the API.
+Fix: `revoke execute on function f from public, anon, authenticated;`, grant back only the role that needs it, and check the user inside.
 
 ### SUPA-106 · pg_graphql exposure · low (hardening)
 pg_graphql mirrors exposed tables. It only matters if RLS is missing, and it widens the discovery surface. Disable it if unused.

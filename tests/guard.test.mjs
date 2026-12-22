@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { FIXTURES, ROOT, tempHome, node, readJSON } from './helpers.mjs';
 
@@ -106,4 +107,50 @@ test('denials are logged to guard.log', () => {
   ask('Bash', { command: 'npm install' });
   assert.match(fs.readFileSync(path.join(runDir, 'guard.log'), 'utf8'), /deny Bash/);
   assert.equal(readJSON(path.join(runDir, 'run.json')).mode, 'default');
+});
+
+test('unknown tools are blocked, harmless ones are left alone', () => {
+  const { ask } = setup();
+  for (const t of ['Monitor', 'PowerShell', 'REPL', 'SendMessage', 'EnterWorktree', 'SomethingNew']) assert.equal(ask(t, { command: 'x' }), 'deny', t);
+  assert.equal(ask('Skill', { skill: 'other:thing' }), 'deny');
+  assert.equal(ask('Skill', { skill: 'secure-hobby:connect' }), 'none');
+  for (const t of ['AskUserQuestion', 'TodoWrite', 'ToolSearch', 'SubagentHandback']) assert.equal(ask(t, {}), 'none', t);
+});
+
+test('agents cannot change run settings, accepted risks or finished results', () => {
+  const { home, runDir, ask } = setup();
+  const w = (...p) => ask('Write', { file_path: path.join(...p) });
+  assert.equal(w(runDir, 'architecture.md'), 'allow');
+  assert.equal(w(runDir, 'verdicts', 'v1.json'), 'allow');
+  for (const f of ['run.json', 'findings.json', 'leads.json', 'queue.json', 'guard.log', 'live/findings.json', 'candidates/../run.json']) assert.equal(w(runDir, f), 'deny', f);
+  assert.equal(w(path.dirname(runDir), 'accepted.json'), 'deny');
+  assert.equal(w(home, 'other-repo', 'run-1', 'candidates', 'h1.json'), 'deny', 'another run');
+  const script = (s, ...a) => ask('Bash', { command: ['node', path.join(ROOT, 'scripts', s), ...a].join(' ') });
+  assert.equal(script('run.mjs', 'accept', runDir, 'F-001', 'fine'), 'deny');
+  assert.equal(script('scaffold.mjs', 'x', 'X'), 'deny');
+  assert.equal(script('run.mjs', 'end', 'sess1'), 'allow');
+  const live = setup(['--offline', '--live']);
+  assert.equal(live.ask('Write', { file_path: path.join(live.runDir, 'live', 'findings.json') }), 'allow');
+});
+
+test('folder searches cannot reach secret files', () => {
+  const home = tempHome();
+  const target = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sh-grep-')));
+  fs.mkdirSync(path.join(target, 'src'));
+  for (const f of ['.env', '.env.local', '.env.ts', 'service-account.json', 'src/a.ts']) fs.writeFileSync(path.join(target, f), 'A=1');
+  node(home, 'scripts/run.mjs', ['start', 'sess1', target, '--offline']);
+  const grep = (extra, p = target) => JSON.parse(node(home, 'hooks/guard.mjs', [], JSON.stringify({ session_id: 'sess1', cwd: target, tool_name: 'Grep', tool_input: { path: p, pattern: '.', ...extra } })).stdout).hookSpecificOutput.permissionDecision;
+  for (const glob of [undefined, '*', '**/*', '.e*', '*.local', '.[e]nv', '*.LOCAL', '!*.ts', '*.{sql,local}', '*.sql *.local', '*.sql,.env', '*.{sql,{x,local}}', '**/.env', '*.json', '*.ts', '{*.sql,**}']) assert.equal(grep({ glob }), 'deny', String(glob));
+  for (const glob of ['*.sql', '*.{js,tsx}', '**/*.{js,sql}', 'src/**/*.svelte']) assert.equal(grep({ glob }), 'allow', glob);
+  assert.equal(grep({ type: 'sql' }), 'allow');
+  assert.equal(grep({ type: 'json' }), 'deny');
+  assert.equal(grep({ type: 'all' }), 'deny');
+  assert.equal(grep({}, path.join(target, 'src')), 'allow', 'no secret files below this folder');
+});
+
+test('Glob patterns cannot leave the search path', () => {
+  const { ask } = setup();
+  assert.equal(ask('Glob', { path: TARGET, pattern: '**/*.ts' }), 'allow');
+  assert.equal(ask('Glob', { path: TARGET, pattern: 'app/[...slug]/*.ts' }), 'allow');
+  for (const pattern of ['/etc/*', '../*', 'a/../../*', '{..,x}/*']) assert.equal(ask('Glob', { path: TARGET, pattern }), 'deny', pattern);
 });

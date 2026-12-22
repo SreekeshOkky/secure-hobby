@@ -2,7 +2,7 @@
   "id": "common",
   "name": "Common web app checks",
   "kind": "core",
-  "version": "1",
+  "version": "2",
   "checkPrefix": "COMMON",
   "detect": { "always": true },
   "surfaces": {

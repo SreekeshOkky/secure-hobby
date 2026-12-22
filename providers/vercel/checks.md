@@ -7,9 +7,13 @@ Key facts:
 
 ### VERCEL-001 · Cron route without CRON_SECRET · high
 Cron paths (from `vercel.json` `crons` or `/api/cron/*`) are ordinary public URLs. Without
-`if (req.headers.get('authorization') !== \`Bearer ${process.env.CRON_SECRET}\`) return new Response('Unauthorized', { status: 401 })`
+```ts
+const secret = process.env.CRON_SECRET;
+if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`) return new Response('Unauthorized', { status: 401 });
+```
 anyone can trigger the job: mass emails, data deletion, paid API calls.
-Fix: set `CRON_SECRET` in Vercel and check it as above.
+Low, not high: the check exists but has no `!secret` test. If the variable is missing in Vercel, `Bearer undefined` passes.
+Fix: set `CRON_SECRET` in Vercel and use the check above **including the `!secret` test**. A patch without it is incomplete.
 
 ### VERCEL-002 · Missing security headers · low (hardening)
 No CSP, `X-Frame-Options`/`frame-ancestors`, `Referrer-Policy` or `X-Content-Type-Options`. Vercel adds HSTS on its domains by default.

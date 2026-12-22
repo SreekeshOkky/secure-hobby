@@ -3,6 +3,7 @@
 Key facts:
 - Anything referenced as `process.env.NEXT_PUBLIC_*` is inlined into the browser bundle at build time.
 - Route handlers (`app/**/route.ts`, `pages/api/**`) and **server actions** (`'use server'` exports) are public HTTP endpoints. Server actions are callable with a POST even if no UI renders the form.
+- Next.js 16 renamed `middleware.ts` to `proxy.ts` (function `proxy`). Everything here about middleware applies to it too.
 - Middleware is not a security boundary on its own (CVE-2025-29927, matcher gaps). Re-check auth where the data is accessed.
 - A `'use client'` file, and everything it imports, ships to the browser.
 
@@ -18,7 +19,7 @@ Not a finding: public read-only data, health checks, webhooks that verify a sign
 Every exported async function in a `'use server'` file is an endpoint. Check that each one verifies the user **inside the action** and authorizes the specific row. A check on the page that renders the form does not protect the action.
 
 ### NEXT-004 · Middleware-only auth / bypass · high
-Auth enforced only in `middleware.ts` while Next.js is below 14.2.25 / 15.2.3 (header bypass), or the `matcher` misses routes (for example `/api` is excluded, or there is no trailing `/:path*`), or `getSession()` is used. Confirm the protected data has no second check.
+Auth enforced only in `middleware.ts` or `proxy.ts` while Next.js is below 12.3.5 / 13.5.9 / 14.2.25 / 15.2.3 (header bypass), or the `matcher` misses routes (for example `/api` is excluded, or there is no trailing `/:path*`), or `getSession()` is used. Confirm the protected data has no second check.
 
 ### NEXT-005 · Production source maps · low
 The original source is downloadable. Not a vulnerability on its own, but it makes finding others easier.
@@ -36,4 +37,4 @@ Server components, `getServerSideProps` or `generateMetadata` pass whole rows (e
 `redirect()` or `NextResponse.redirect()` with query input (see COMMON-012), `revalidatePath` with user input, `cookies().set` of request data without validation.
 
 ### NEXT-010 · Next.js / React Server Components RCE · critical
-Next.js 15.x / 16.x before the patched releases is affected by CVE-2025-55182 (App Router). Fix: upgrade to the latest patch release for your minor version.
+Next.js 15.x / 16.x before the patched releases is affected by CVE-2025-55182 (App Router). Stable 13.x and 14.x are not. Fix: upgrade to the latest patch release for your minor version.

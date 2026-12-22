@@ -26,7 +26,7 @@ For local development, use `claude --plugin-dir /path/to/secure-hobby`. It needs
 
 | Area | Checks |
 |---|---|
-| Supabase | tables without RLS, `using (true)` write policies, `user_metadata`-based admin, service_role key in the browser, SECURITY DEFINER without `search_path` / exposed via RPC, views bypassing RLS, public buckets, `verify_jwt = false`, `getSession()` trusted on the server, wildcard redirect URLs |
+| Supabase | tables without RLS, `using (true)` write policies, `user_metadata`-based admin, users editing their own `is_admin`/`role`/`plan` column, service_role key in the browser, SECURITY DEFINER without `search_path` / exposed via RPC, views bypassing RLS, public buckets, `verify_jwt = false`, `getSession()` trusted on the server, wildcard redirect URLs |
 | Vercel | cron routes without `CRON_SECRET`, preview deployments on prod data, public previews (live), storage tokens behind `NEXT_PUBLIC_`, missing headers |
 | Next.js / SvelteKit / Vite | routes, server actions and form actions without auth, secrets behind `NEXT_PUBLIC_`/`PUBLIC_`/`VITE_`, middleware bypass (CVE-2025-29927), client-only admin gates, source maps |
 | Everywhere | committed secrets and secrets in **git history** (masked, with "rotate it"), `.env` committed, XSS, SSRF, open redirect, PostgREST `.or()` filter injection, **denial-of-wallet** (open LLM endpoints, AI keys in the client), GitHub Actions `pull_request_target` / script injection, vulnerable dependencies |
@@ -81,6 +81,7 @@ node scripts/eval.mjs ~/.secure-hobby/next-supabase-vuln/run-1
 
 **Token and cost controls**
 - Deterministic first: inventory, provider detection, regex and SQL analysis, secrets, git history and dependency audit all run as scripts. Models only see the **leads** and the **units** that matter.
+- Monorepos: apps in subfolders such as `apps/web` are detected and checked like a root app.
 - Only detected packs load. A Next + Supabase repo never reads the SvelteKit checklist.
 - Surfaces have priorities. `low` surfaces (all pages, all client components) are hunted only if a lead points there, or with `--deep`.
 - Thin orchestrator: each agent gets a brief **file path**, not pasted code, and returns a one-line `DONE`.
@@ -101,14 +102,14 @@ node scripts/eval.mjs ~/.secure-hobby/next-supabase-vuln/run-1
 
 | Tool | Allowed during an audit |
 |---|---|
-| Read / Grep / Glob | target, run dir and plugin only. `.env*`, keys, `.npmrc` and credentials are denied (prescan reads them and masks values). |
-| Write / Edit | `~/.secure-hobby/` only. Never the target, the cache clone or the guard markers. |
-| Bash | `node <plugin>/scripts/*.mjs` only. No `;`, `|`, `&&`, `$()` or redirects. Target code is never executed. |
+| Read / Grep / Glob | target, run dir and plugin only. `.env*`, keys, `.npmrc` and credentials are denied (prescan reads them and masks values), and so are folder searches that could match one. |
+| Write / Edit | the agents' own output files in the current run directory only. Never the target, the run settings or the accepted risks. |
+| Bash | the audit pipeline's `node <plugin>/scripts/*.mjs` only. No `;`, `|`, `&&`, `$()` or redirects. Target code is never executed. |
 | Agent | `secure-hobby:*` subagents only, at or below their default model |
 | MCP | servers and tools listed in `trusted-mcp.json` only, only with `--live`. Mutating tools are always denied, and `execute_sql` is limited to catalog queries. |
-| WebFetch / WebSearch | denied |
+| Everything else | denied, including WebFetch, WebSearch and any tool the guard doesn't know. A few harmless ones, such as asking you a question or keeping a task list, follow your normal permissions. |
 
-The scripts are equally careful. git runs with hooks, fsmonitor, textconv and LFS disabled, and cloning uses `--depth` with no submodules. `npm audit` runs on a copied lockfile with the target's `.npmrc` ignored. Every findings file is redacted before it is written. The run dir is `0700` and its files `0600`. Denials go to `guard.log`.
+The scripts are equally careful. git runs with hooks, fsmonitor, textconv, signature programs, remote access and LFS disabled, patches are checked on copies outside the target's repo, and cloning uses `--depth` with no submodules. `npm audit` runs on a copied lockfile with the target's `.npmrc` ignored. Every findings file is redacted before it is written. The run dir is `0700` and its files `0600`. Denials go to `guard.log`.
 
 ## Live checks (optional)
 
@@ -138,5 +139,7 @@ node scripts/eval.mjs ~/.secure-hobby/next-supabase-vuln/run-1 --append
 ```
 
 ## Limits
+
+The git history scan covers the newest 2,000 commits across all branches. Use `--history N` to change that, or `--history 0` to turn it off. The report's Coverage section says when commits or dependencies were not checked.
 
 This is automated review. It cannot see dashboard-only settings without `--live`, it does not run your app, and it can miss logic bugs. Treat a clean report as a floor, not a guarantee. Credit: the phase structure and "the agent that found it never verifies it" rule are inspired by [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill).

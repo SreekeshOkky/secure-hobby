@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Run lifecycle.
 //   start <sessionId> <path|https-git-url> [--quick|--deep] [--live] [--history N] [--offline]
+//     --history N: how many commits, newest first across all branches, to scan for secrets (default 2000)
 //   end <sessionId>
 //   accept <runDir> <F-id> <reason...>   record an accepted risk so later runs skip it
 // "start" resolves the target (shallow-cloning a URL into the cache), creates
@@ -26,7 +27,7 @@ function cloneTarget(url, history) {
   const depth = String(Math.max(1, Number(history) || 1));
   const r = spawnSync('git', [
     '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'protocol.file.allow=never',
-    '-c', 'protocol.ext.allow=never', 'clone', '--depth', depth, '--no-recurse-submodules', '--single-branch', '--', url, dest,
+    '-c', 'protocol.ext.allow=never', 'clone', '--depth', depth, '--no-recurse-submodules', '--no-single-branch', '--', url, dest,
   ], { encoding: 'utf8', timeout: 300000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' } });
   if (r.status !== 0) die(`git clone failed: ${(r.stderr || '').trim().split('\n').pop()}`);
   return { target: dest, repoName, source: url };
@@ -36,7 +37,8 @@ function start() {
   const [sessionId, targetArg] = rest;
   if (!targetArg) die('usage: run.mjs start <sessionId> <path|https-git-url> [--quick|--deep] [--live] [--history N]');
   const mode = flags.quick ? 'quick' : flags.deep ? 'deep' : 'default';
-  const history = flags.history !== undefined ? Number(flags.history) : 100;
+  const history = flags.history !== undefined ? Number(flags.history) : 2000;
+  if (!Number.isInteger(history) || history < 0) die('--history needs a whole number of commits (0 turns the history scan off)');
   let t;
   if (/^https:\/\//.test(targetArg)) t = cloneTarget(targetArg, history);
   else {

@@ -2,7 +2,7 @@
   "id": "vercel",
   "name": "Vercel",
   "kind": "platform",
-  "version": "1",
+  "version": "2",
   "checkPrefix": "VERCEL",
   "detect": {
     "files": ["vercel.json", ".vercel/project.json"],

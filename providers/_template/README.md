@@ -10,6 +10,8 @@ A pack is a folder under `providers/`. The core discovers it automatically. Noth
 | `analyzers.mjs` (optional) | `export default function analyze(ctx)` for logic regex can't express. `ctx` gives `read(rel)`, `files`, `provider.surfaces`, `sql`, `tracked`, `lead({...})`. Read-only: never write or spawn. |
 | `live.md` (optional) | Read-only MCP calls for the live checker. Add the server to `trusted-mcp.json` with an explicit tool allowlist. |
 
+Write paths relative to the app (`app/**`, not `**/app/**`). They are also tried from every subfolder that has its own `package.json`, framework config or `supabase/`, so monorepos work. In an analyzer, use `inventory.roots` and `inventory.packages` for that.
+
 Surface `priority`: `high` is always hunted, while `low` is hunted only in `--deep` or when a prescan lead lands in it. Most of the cost-tuning happens here.
 
 Example: Firebase
