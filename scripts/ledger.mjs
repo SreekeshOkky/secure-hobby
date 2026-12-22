@@ -1,18 +1,27 @@
 #!/usr/bin/env node
 // Phase 1c: coverage ledger, hunter batching, cost gate and agent briefs. No model tokens.
-//   ledger.mjs <runDir> [--max-hunters 6]
+//   ledger.mjs <runDir> [--max-hunters 6]   plan the run and write the first round of hunter briefs
+//   ledger.mjs <runDir> --next              after a round: record what was finished, plan the next round
+// A unit is "hunted" only once its hunter lists it under "done". Units that did not fit in this
+// round, or that a hunter did not finish, go to the next one.
 // Units are (pack, surface, chunk). A unit whose content hash matches the prior
 // run keeps its old verdicts and is not hunted again (incremental re-runs).
 // Every agent gets a small JSON brief file; the orchestrator only passes its path.
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadRun, readJSON, writeJSON, fileHash, sha256, parseArgs, die, isMain, PLUGIN_ROOT } from './lib.mjs';
+import { loadRun, readJSON, writeJSON, matchAny, isTextCandidate, SOURCE_EXT, fileHash, sha256, parseArgs, die, isMain, PLUGIN_ROOT } from './lib.mjs';
 
 const UNIT_MAX_FILES = 15;
 const UNIT_MAX_BYTES = 60 * 1024;
 const HUNTER_TARGET_BYTES = 120 * 1024;
+const MAX_ATTEMPTS = 2; // per unit
+const MAX_STALLED_ROUNDS = 2; // rounds in a row in which no hunter finished anything
+// Ledgers without this version marked units as hunted before anyone had looked at them.
+const LEDGER_VERSION = 2;
 const GATE_SOURCE_FILES = 2000;
 const GATE_BYTES = 1.5 * 1024 * 1024;
+
+const NOT_REVIEWED_ON_PURPOSE = ['**/*.{test,spec}.*', '**/*.d.ts', '**/__tests__/**', '**/*.config.*', '**/*.min.js'];
 
 const checklist = (id) => path.join(PLUGIN_ROOT, 'providers', id, 'checks.md');
 
@@ -22,7 +31,7 @@ export function buildLedger(runDir, maxHunters = 6) {
   const { leads } = readJSON(path.join(runDir, 'leads.json'), { leads: [] });
   const sizes = new Map(inv.files.map((f) => [f.path, f.size]));
   const priorLedger = run.prior ? readJSON(path.join(run.prior, 'coverage-ledger.json'), null) : null;
-  const priorUnits = new Map((priorLedger?.units || []).map((u) => [u.id, u]));
+  const priorUnits = new Map((priorLedger?.version === LEDGER_VERSION ? priorLedger.units : []).map((u) => [u.id, u]));
 
   const units = [];
   for (const p of inv.providers) {
@@ -34,7 +43,7 @@ export function buildLedger(runDir, maxHunters = 6) {
         const id = `${p.id}:${surface}:${units.filter((u) => u.provider === p.id && u.surface === surface).length + 1}`;
         const hash = sha256(`${p.version}|` + chunk.map((f) => `${f}:${fileHash(path.join(run.target, f))}`).join('|'));
         const unitLeads = leads.filter((l) => chunk.includes(l.file)).map((l) => l.leadId);
-        units.push({ id, provider: p.id, surface, priority: s.priority, files: chunk, bytes, hash, leads: unitLeads, status: 'pending' });
+        units.push({ id, provider: p.id, surface, priority: s.priority, files: chunk, bytes, hash, leads: unitLeads, attempts: 0, status: 'pending' });
         chunk = [];
         bytes = 0;
       };
@@ -55,59 +64,126 @@ export function buildLedger(runDir, maxHunters = 6) {
     else if (run.mode === 'default' && u.priority === 'low' && !u.leads.length) u.status = 'skipped:low-priority-no-leads';
   }
 
-  // Greedy bin packing of pending units into at most maxHunters batches,
-  // keeping a pack's units together where possible so each hunter loads few checklists.
-  const pending = units.filter((u) => u.status === 'pending').sort((a, b) => a.provider.localeCompare(b.provider) || b.bytes - a.bytes);
-  const pendingBytes = pending.reduce((a, u) => a + u.bytes, 0);
-  const wanted = Math.ceil(pendingBytes / HUNTER_TARGET_BYTES);
-  const nBatches = Math.min(maxHunters, Math.max(pending.length ? 1 : 0, wanted));
-  const batches = Array.from({ length: nBatches }, (_, i) => ({ id: `h${i + 1}`, units: [], providers: new Set(), bytes: 0 }));
+  const pendingBytes = units.filter((u) => u.status === 'pending').reduce((a, u) => a + u.bytes, 0);
+  const gateReasons = [];
+  if (inv.sourceFileCount > GATE_SOURCE_FILES) gateReasons.push(`${inv.sourceFileCount} source files (> ${GATE_SOURCE_FILES})`);
+  if (pendingBytes > GATE_BYTES) gateReasons.push(`${Math.round(pendingBytes / 1024)} KB to hunt (> ${GATE_BYTES / 1024} KB)`);
+  const ledger = { version: LEDGER_VERSION, generated: new Date().toISOString(), mode: run.mode, maxHunters, round: 0, stalled: 0, units, batches: [] };
+  const first = planRound(ledger);
+  const hunters = Math.max(first.length, Math.ceil(pendingBytes / HUNTER_TARGET_BYTES));
+  const rounds = first.length ? Math.max(Math.ceil(hunters / maxHunters), units.some((u) => u.status === 'pending' && !u.attempts) ? 2 : 1) : 0;
+  if (rounds > 1) gateReasons.push(`needs about ${hunters} hunters, in ${rounds} or more rounds of up to ${maxHunters}`);
+  ledger.estimate = { hunters, rounds, huntTokens: Math.round(pendingBytes / 3.5 * 1.4 + hunters * 15000), model: 'sonnet' };
+  ledger.gate = gateReasons.length ? { confirm: true, reasons: gateReasons } : { confirm: false };
+
+  // Source files that no agent is asked to review, so the report can say so.
+  const inUnit = new Set(units.flatMap((u) => u.files));
+  const rest = inv.files.filter((f) => SOURCE_EXT.test(f.path) && !inUnit.has(f.path) && !matchAny(f.path, NOT_REVIEWED_ON_PURPOSE));
+  ledger.scanOnly = rest.filter((f) => isTextCandidate(f.path, f.size)).map((f) => f.path);
+  ledger.notScanned = rest.filter((f) => !isTextCandidate(f.path, f.size)).map((f) => f.path);
+
+  writeJSON(path.join(runDir, 'coverage-ledger.json'), ledger);
+  writeSharedBriefs(runDir, run, inv);
+  writeHunterBriefs(runDir, run, leads, ledger, first);
+  return ledger;
+}
+
+// Greedy bin packing of pending units into at most maxHunters batches, keeping a pack's units
+// together where possible so each hunter loads few checklists. What does not fit waits for the
+// next round. Units that were not finished before go first, in batches half the size.
+function planRound(ledger) {
+  const pending = ledger.units.filter((u) => u.status === 'pending')
+    .sort((a, b) => b.attempts - a.attempts || a.provider.localeCompare(b.provider) || b.bytes - a.bytes);
+  if (!pending.length) return [];
+  ledger.round++;
+  const target = (u) => (u.attempts ? HUNTER_TARGET_BYTES / 2 : HUNTER_TARGET_BYTES);
+  const batches = [];
+  const open = () => {
+    const b = { id: `h${ledger.batches.length + batches.length + 1}`, round: ledger.round, units: [], providers: new Set(), bytes: 0, limit: 0 };
+    batches.push(b);
+    return b;
+  };
+  const wanted = Math.ceil(pending.reduce((a, u) => a + u.bytes / target(u), 0));
+  for (let i = 0; i < Math.min(ledger.maxHunters, Math.max(1, wanted)); i++) open();
   for (const u of pending) {
-    const fit = batches.filter((b) => b.bytes + u.bytes <= HUNTER_TARGET_BYTES * 1.25);
-    const pool = fit.length ? fit : batches;
-    const same = pool.filter((b) => b.providers.has(u.provider));
-    const b = (same.length ? same : pool).sort((x, y) => x.bytes - y.bytes)[0];
+    const fit = batches.filter((b) => !b.units.length || b.bytes + u.bytes <= b.limit);
+    if (!fit.length && batches.length < ledger.maxHunters) fit.push(open());
+    if (!fit.length) continue;
+    const same = fit.filter((b) => b.providers.has(u.provider));
+    const b = (same.length ? same : fit).sort((x, y) => x.bytes - y.bytes)[0];
+    if (!b.units.length) b.limit = target(u) * 1.25;
     b.units.push(u.id);
     b.providers.add(u.provider);
     b.bytes += u.bytes;
   }
-  for (const u of pending) u.status = 'hunted';
+  const used = batches.filter((b) => b.units.length).map(({ limit, ...b }, i) => ({ ...b, id: `h${ledger.batches.length + i + 1}`, providers: [...b.providers] }));
+  const assigned = new Set(used.flatMap((b) => b.units));
+  for (const u of ledger.units) if (assigned.has(u.id)) u.attempts++;
+  ledger.batches.push(...used);
+  return used;
+}
 
-  const gateReasons = [];
-  if (inv.sourceFileCount > GATE_SOURCE_FILES) gateReasons.push(`${inv.sourceFileCount} source files (> ${GATE_SOURCE_FILES})`);
-  if (pendingBytes > GATE_BYTES) gateReasons.push(`${Math.round(pendingBytes / 1024)} KB to hunt (> ${GATE_BYTES / 1024} KB)`);
-  if (wanted > maxHunters) gateReasons.push(`would need ${wanted} hunters; capped at ${maxHunters}, so each hunter gets more code`);
-  const estTokens = Math.round(pendingBytes / 3.5 * 1.4 + nBatches * 15000);
+// Marks the units that hunters report as done, and returns how many are new. A hunter can only
+// vouch for units in its own brief. Missing, unreadable or incomplete output counts as not done.
+function recordDone(runDir, ledger) {
+  const done = new Set();
+  for (const b of ledger.batches) {
+    const out = readJSON(path.join(runDir, 'candidates', `${b.id}.json`), null);
+    if (!Array.isArray(out?.done) || !Array.isArray(out.candidates)) continue;
+    for (const id of out.done) if (b.units.includes(id)) done.add(id);
+  }
+  let added = 0;
+  for (const u of ledger.units) {
+    if (done.has(u.id) && ['pending', 'unfinished'].includes(u.status)) { u.status = 'hunted'; added++; }
+  }
+  return added;
+}
 
-  const ledger = {
-    generated: new Date().toISOString(), mode: run.mode,
-    units, batches: batches.filter((b) => b.units.length).map((b) => ({ ...b, providers: [...b.providers] })),
-    estimate: { hunters: nBatches, huntTokens: estTokens, model: 'sonnet' },
-    gate: gateReasons.length ? { confirm: true, reasons: gateReasons } : { confirm: false },
-  };
-  writeJSON(path.join(runDir, 'coverage-ledger.json'), ledger);
-  writeBriefs(runDir, run, inv, leads, ledger);
+export function nextRound(runDir) {
+  const file = path.join(runDir, 'coverage-ledger.json');
+  const ledger = readJSON(file);
+  const { leads } = readJSON(path.join(runDir, 'leads.json'), { leads: [] });
+  ledger.stalled = recordDone(runDir, ledger) ? 0 : ledger.stalled + 1;
+  const stop = ledger.stalled >= MAX_STALLED_ROUNDS;
+  for (const u of ledger.units) if (u.status === 'pending' && (stop || u.attempts >= MAX_ATTEMPTS)) u.status = 'unfinished';
+  const batches = planRound(ledger);
+  writeJSON(file, ledger);
+  writeHunterBriefs(runDir, loadRun(runDir), leads, ledger, batches);
+  return { ledger, batches };
+}
+
+// Called when hunting is over: whatever is not done by now is reported as unfinished.
+export function closeLedger(runDir) {
+  const file = path.join(runDir, 'coverage-ledger.json');
+  const ledger = readJSON(file);
+  recordDone(runDir, ledger);
+  for (const u of ledger.units) if (u.status === 'pending') u.status = 'unfinished';
+  writeJSON(file, ledger);
   return ledger;
 }
 
-function writeBriefs(runDir, run, inv, leads, ledger) {
+const archFile = (runDir) => path.join(runDir, 'architecture.md');
+
+function writeHunterBriefs(runDir, run, leads, ledger, batches) {
   const byId = new Map(ledger.units.map((u) => [u.id, u]));
   const leadsById = new Map(leads.map((l) => [l.leadId, l]));
-  const arch = path.join(runDir, 'architecture.md');
-  writeJSON(path.join(runDir, 'briefs', 'recon.json'), {
-    role: 'recon', target: run.target, read: [path.join(runDir, 'summary.md'), path.join(runDir, 'leads.md')],
-    packs: inv.providers.map((p) => p.id), output: arch,
-  });
-  for (const b of ledger.batches) {
+  for (const b of batches) {
     const units = b.units.map((id) => byId.get(id));
     writeJSON(path.join(runDir, 'briefs', `${b.id}.json`), {
-      role: 'hunter', batch: b.id, target: run.target, architecture: arch,
+      role: 'hunter', batch: b.id, target: run.target, architecture: archFile(runDir),
       checklists: [...new Set(['common', ...b.providers])].map(checklist),
       units: units.map((u) => ({ id: u.id, pack: u.provider, surface: u.surface, files: u.files })),
-      leads: units.flatMap((u) => u.leads).map((id) => leadsById.get(id)),
+      leads: [...new Set(units.flatMap((u) => u.leads))].map((id) => leadsById.get(id)),
       output: path.join(runDir, 'candidates', `${b.id}.json`),
     });
   }
+}
+
+function writeSharedBriefs(runDir, run, inv) {
+  writeJSON(path.join(runDir, 'briefs', 'recon.json'), {
+    role: 'recon', target: run.target, read: [path.join(runDir, 'summary.md'), path.join(runDir, 'leads.md')],
+    packs: inv.providers.map((p) => p.id), output: archFile(runDir),
+  });
   if (run.live) {
     const live = inv.providers.map((p) => readJSON(path.join(PLUGIN_ROOT, 'providers', p.id, 'provider.json'))).filter((p) => p.live);
     writeJSON(path.join(runDir, 'briefs', 'live.json'), {
@@ -120,13 +196,18 @@ function writeBriefs(runDir, run, inv, leads, ledger) {
 }
 
 if (isMain(import.meta.url)) {
-  const { positional, flags } = parseArgs(process.argv.slice(2));
-  const runDir = positional[0] || die('usage: ledger.mjs <runDir> [--max-hunters N]');
-  const l = buildLedger(runDir, Number(flags['max-hunters']) || 6);
-  const count = (s) => l.units.filter((u) => u.status.startsWith(s)).length;
-  console.log(JSON.stringify({
-    units: l.units.length, hunt: count('hunted'), unchanged: count('unchanged'), skipped: count('skipped'),
-    hunters: l.batches.map((b) => `${b.id}: ${path.join(runDir, 'briefs', `${b.id}.json`)}`),
-    estimate: l.estimate, gate: l.gate,
-  }));
+  const { positional, flags } = parseArgs(process.argv.slice(2), ['next']);
+  const runDir = positional[0] || die('usage: ledger.mjs <runDir> [--max-hunters N] | <runDir> --next');
+  const paths = (batches) => batches.map((b) => `${b.id}: ${path.join(runDir, 'briefs', `${b.id}.json`)}`);
+  const count = (l, s) => l.units.filter((u) => u.status.startsWith(s)).length;
+  if (flags.next) {
+    const { ledger: l, batches } = nextRound(runDir);
+    console.log(JSON.stringify({ round: batches.length ? l.round : null, hunted: count(l, 'hunted'), pending: count(l, 'pending'), unfinished: count(l, 'unfinished'), hunters: paths(batches) }));
+  } else {
+    const l = buildLedger(runDir, Number(flags['max-hunters']) || 6);
+    console.log(JSON.stringify({
+      units: l.units.length, hunt: count(l, 'pending'), unchanged: count(l, 'unchanged'), skipped: count(l, 'skipped'),
+      hunters: paths(l.batches), estimate: l.estimate, gate: l.gate,
+    }));
+  }
 }

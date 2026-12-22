@@ -24,9 +24,12 @@ const IGNORE_PATHS = new Set(['.vercel/output', 'supabase/.temp', 'supabase/.bra
 export const LOCKFILES = new Set(['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb', 'bun.lock', 'npm-shrinkwrap.json']);
 const BINARY_EXT = /\.(png|jpe?g|gif|webp|avif|ico|bmp|woff2?|ttf|eot|otf|mp4|webm|mov|mp3|wav|ogg|pdf|zip|gz|tgz|bz2|7z|wasm|map|lockb|sqlite|db|jar|class|so|dylib|dll|exe)$/i;
 
+export const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|svelte|vue|astro|sql|py|go|rb)$/;
+export const MAX_FILES = 50000;
+
 // Lists files under root as sorted posix paths. Never follows symlinks, so a link
 // inside the target cannot pull files from elsewhere on disk into the audit.
-export function walk(root, { maxFiles = 50000 } = {}) {
+export function walk(root, { maxFiles = MAX_FILES } = {}) {
   const out = [];
   const stack = [''];
   while (stack.length) {

@@ -9,7 +9,8 @@ All files live in `~/.secure-hobby/<repo>/run-N/` (dir 0700, files 0600).
 | 1b prescan | prescan.mjs | none | pack rules + analyzers, git log, lockfile | leads.json, leads.md, deps/ |
 | 1c ledger | ledger.mjs | none | inventory, leads, prior run | coverage-ledger.json, briefs/recon.json, briefs/h*.json, briefs/live.json |
 | 2 recon | recon agent | haiku | summary.md, leads.md, a few entry files | architecture.md |
-| 3 hunt | hunter agents (≤ 6, parallel) | sonnet | brief, checklists, unit files | candidates/h*.json |
+| 3 hunt | hunter agents (≤ 6 per round, parallel) | sonnet | brief, checklists, unit files | candidates/h*.json |
+| 3b next round | ledger.mjs --next | none | candidates/h*.json (`done`) | coverage-ledger.json, briefs/h*.json for the next round |
 | 4 live | live-checker | haiku | live.md, trusted MCP tools | live/findings.json |
 | 5a queue | merge.mjs candidates | none | candidates, leads not covered by hunters, accepted.json | queue.json, briefs/v*.json |
 | 5b verify | verifier agents | sonnet (opus for critical with --deep, haiku with --quick) | brief, cited files | verdicts/v*.json |
@@ -20,6 +21,8 @@ Modes:
 - `--quick`: no recon or hunters. Prescan leads go straight to haiku verifiers.
 - default: high-priority surfaces, plus low-priority units that have a lead.
 - `--deep`: every surface, plus opus verifiers for critical candidates.
+
+Unit status: `pending` until a hunter lists the unit under `done`, then `hunted`. A unit that is not finished is tried once more in a smaller batch. After two attempts, or after two rounds in a row in which nothing was finished, it is `unfinished`: its prescan leads go to the verifiers, earlier findings in its files are kept as needs-validation, the report lists its files, and the next run hunts it again.
 
 Incremental: units whose hash (file contents + pack version) matches the prior run are `unchanged`. They are not hunted, and their findings are carried forward.
 

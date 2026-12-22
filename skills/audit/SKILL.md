@@ -34,7 +34,7 @@ node ${CLAUDE_PLUGIN_ROOT}/scripts/ledger.mjs RUN
 ```
 If no Vercel or Supabase pack was detected but the user says they deploy there, re-run detect with `--with vercel,supabase`, then prescan and ledger again.
 
-If ledger prints `"gate":{"confirm":true,...}`, ask the user (AskUserQuestion) before spending tokens: show the reasons and `estimate.hunters` / `estimate.huntTokens`, with options **Continue**, **Switch to --quick** (end this run, then start again with `--quick`), and **Stop**.
+If ledger prints `"gate":{"confirm":true,...}`, ask the user (AskUserQuestion) before spending tokens: show the reasons and `estimate.hunters` / `estimate.rounds` / `estimate.huntTokens`, with options **Continue**, **Switch to --quick** (end this run, then start again with `--quick`), and **Stop**.
 
 ## 3. Recon (default and deep modes; skip in quick)
 
@@ -43,6 +43,12 @@ Launch one `secure-hobby:recon` agent with the prompt `Brief: RUN/briefs/recon.j
 ## 4. Hunt (default and deep modes; skip in quick)
 
 For **every** path ledger listed under `hunters`, launch a `secure-hobby:hunter` agent with the prompt `Brief: <that path>`. Send them all in **one message** so they run in parallel. Do not pass `model`. If ledger listed no hunters (everything unchanged since the last run), skip this step.
+
+When all of them have returned, including any that failed or were cut off, run:
+```
+node ${CLAUDE_PLUGIN_ROOT}/scripts/ledger.mjs RUN --next
+```
+It records which units were finished and plans the next round from what is left: units that did not fit yet, and units a hunter did not finish. If it lists `hunters`, launch those the same way and run the command again. Repeat until `hunters` is empty. The script limits the retries, so it always ends. Run it only once per round, after the hunters are back.
 
 ## 5. Live checks (only if the run has `--live`)
 
@@ -74,6 +80,7 @@ Always run this, even after an error, so the guard turns off.
 Then reply in under 15 lines:
 - counts by severity, plus needs-validation and hardening counts
 - the top 3 confirmed issues: one line each with the fix
+- if `coverage.unfinished` from step 7 is above 0: say plainly that part of the code was not fully reviewed, that the report lists the files, and that running the audit again picks them up
 - the report path (`RUN/REPORT.md`) and `RUN/fixes/` if any patches were written; patches are never applied automatically
 - how to accept a risk: `node ${CLAUDE_PLUGIN_ROOT}/scripts/run.mjs accept RUN F-00X "reason"`
 - a reminder that the report lists exploitable issues, so keep it private

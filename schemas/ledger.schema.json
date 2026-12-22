@@ -3,8 +3,12 @@
   "$id": "secure-hobby/ledger.schema.json",
   "title": "secure-hobby coverage-ledger.json",
   "type": "object",
-  "required": ["units", "batches", "estimate", "gate"],
+  "required": ["version", "units", "batches", "estimate", "gate"],
   "properties": {
+    "version": { "const": 2 },
+    "round": { "type": "integer" },
+    "scanOnly": { "type": "array", "items": { "type": "string" } },
+    "notScanned": { "type": "array", "items": { "type": "string" } },
     "mode": { "enum": ["quick", "default", "deep"] },
     "units": {
       "type": "array",
@@ -17,12 +21,13 @@
           "files": { "type": "array", "items": { "type": "string" } },
           "hash": { "type": "string" },
           "leads": { "type": "array", "items": { "type": "string" } },
-          "status": { "type": "string", "pattern": "^(hunted|unchanged|skipped:[a-z-]+)$" }
+          "attempts": { "type": "integer" },
+          "status": { "type": "string", "pattern": "^(pending|hunted|unfinished|unchanged|skipped:[a-z-]+)$" }
         }
       }
     },
     "batches": {
-      "type": "array", "maxItems": 12,
+      "type": "array",
       "items": { "type": "object", "required": ["id", "units", "providers"], "properties": { "id": { "pattern": "^h\\d+$" } } }
     },
     "estimate": { "type": "object", "required": ["hunters", "huntTokens"] },

@@ -72,7 +72,7 @@ node scripts/eval.mjs ~/.secure-hobby/next-supabase-vuln/run-1
                                     ▼              ▼
                               leads.json     coverage-ledger + briefs
                                                    │
-          recon (haiku) ─► hunters ×≤6 (sonnet, parallel) ─► [live-checker (haiku, --live)]
+          recon (haiku) ─► hunters ×≤6 per round (sonnet) ─► [live-checker (haiku, --live)]
                                                    │
                      merge.mjs candidates ─► verifiers (sonnet; opus for criticals in --deep)
                                                    │
@@ -87,13 +87,14 @@ node scripts/eval.mjs ~/.secure-hobby/next-supabase-vuln/run-1
 - Thin orchestrator: each agent gets a brief **file path**, not pasted code, and returns a one-line `DONE`.
 - Independent verification runs only for medium+ candidates. Low and info go straight to hardening notes.
 - Incremental: unchanged units (by content hash) are not re-hunted, and their verdicts carry over. Accepted risks are never re-verified.
-- Cost gate: on big repos (more than 2k source files or 1.5 MB to hunt) it shows an estimate and asks first.
+- Big projects: up to 6 hunters run at a time, with about 120 KB of code each. What does not fit, or what a hunter did not finish, goes to another round. Code counts as reviewed only when a hunter reports it finished.
+- Cost gate: on big repos (more than 2k source files, or too much code for one round, about 720 KB) it shows an estimate and asks first.
 - The guard rejects attempts to run a subagent on a pricier model than its default. Only `--deep` verifiers may use opus.
 
 | Mode | Agents | Typical use |
 |---|---|---|
 | `--quick` | haiku verifiers on prescan leads only | before every deploy |
-| default | 1 haiku recon + 1–6 sonnet hunters + sonnet verifiers | first audit, after big changes |
+| default | 1 haiku recon + 1–6 sonnet hunters per round + sonnet verifiers | first audit, after big changes |
 | `--deep` | as default, plus all low-priority surfaces, plus opus for criticals | before launch / going public |
 
 ## Guardrails
@@ -141,5 +142,7 @@ node scripts/eval.mjs ~/.secure-hobby/next-supabase-vuln/run-1 --append
 ## Limits
 
 The git history scan covers the newest 2,000 commits across all branches. Use `--history N` to change that, or `--history 0` to turn it off. The report's Coverage section says when commits or dependencies were not checked.
+
+Files over 512 KB are not checked, and a project is read up to 50,000 files. Source files outside the areas a provider pack knows (for example a `services/` folder in a Next.js app) get the pattern scan but no agent review. The Coverage section says when any of this applies, and lists files the agents did not finish.
 
 This is automated review. It cannot see dashboard-only settings without `--live`, it does not run your app, and it can miss logic bugs. Treat a clean report as a floor, not a guarantee. Credit: the phase structure and "the agent that found it never verifies it" rule are inspired by [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill).

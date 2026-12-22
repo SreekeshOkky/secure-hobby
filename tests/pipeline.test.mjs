@@ -11,12 +11,12 @@ const SERVICE_JWT = fs.readFileSync(path.join(FIXTURES, 'next-supabase-vuln', 'l
 
 function simulateAgents(runDir) {
   fs.mkdirSync(path.join(runDir, 'candidates'), { recursive: true });
-  fs.writeFileSync(path.join(runDir, 'candidates', 'h1.json'), JSON.stringify([
+  fs.writeFileSync(path.join(runDir, 'candidates', 'h1.json'), JSON.stringify({ done: readJSON(path.join(runDir, 'briefs', 'h1.json')).units.map((u) => u.id), candidates: [
     { checkId: 'SUPA-001', title: 'notes table has no RLS', severity: 'high', file: 'supabase/migrations/20240101000000_init.sql', line: 11, evidence: 'create table public.notes (', reasoning: 'no enable rls', confidence: 'high' },
     { checkId: 'SUPA-006', title: 'service role key reaches the browser', severity: 'critical', file: 'components/AdminPanel.tsx', line: 2, evidence: `import { supabaseAdmin } ... key ${SERVICE_JWT}`, reasoning: 'use client imports admin client', confidence: 'high' },
     { checkId: 'COMMON-012', title: 'open redirect', severity: 'medium', file: 'app/auth/callback/route.ts', line: 7, evidence: 'NextResponse.redirect(next)', reasoning: 'next from query', confidence: 'medium' },
     { checkId: 'VERCEL-002', title: 'no headers', severity: 'low', file: 'vercel.json', line: null, evidence: '', reasoning: 'hardening', confidence: 'high' },
-  ]));
+  ] }));
   const merged = JSON.parse(node(process.env.SH_HOME, 'scripts/merge.mjs', ['candidates', runDir]).stdout);
   const queue = readJSON(path.join(runDir, 'queue.json'));
   fs.mkdirSync(path.join(runDir, 'verdicts'), { recursive: true });
