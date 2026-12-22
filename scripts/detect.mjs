@@ -4,9 +4,7 @@
 // Writes inventory.json (for scripts) and summary.md (short, for the recon agent).
 import fs from 'node:fs';
 import path from 'node:path';
-import { walk, matchRooted, matchGlob, loadProviders, loadRun, readJSON, readText, writeJSON, writeFile, parseArgs, die, isTextCandidate, isMain } from './lib.mjs';
-
-const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|svelte|vue|astro|sql|py|go|rb)$/;
+import { walk, matchRooted, matchGlob, loadProviders, loadRun, readJSON, readText, writeJSON, writeFile, parseArgs, die, isTextCandidate, isMain, SOURCE_EXT, MAX_FILES } from './lib.mjs';
 
 const CONFIG_FILE = /^(.*\/)?(?:vercel\.json|(?:next|svelte|vite)\.config\.(?:js|mjs|ts))$/;
 
@@ -86,6 +84,7 @@ export function detect(target, providers, forced = []) {
   return {
     target, generated: new Date().toISOString(),
     fileCount: files.length,
+    truncated: files.length >= MAX_FILES,
     sourceFileCount: files.filter((f) => SOURCE_EXT.test(f.path)).length,
     files, deps, packages, roots, providers: out,
   };

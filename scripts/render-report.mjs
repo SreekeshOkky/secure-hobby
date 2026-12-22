@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadRun, readJSON, writeFile, ensureDir, die, isMain, git, insideDir, realpathOrResolve } from './lib.mjs';
 
+const MAX_LISTED = 50;
 const ICON = { critical: '🔴', high: '🟠', medium: '🟡', low: '🔵', info: '⚪' };
 
 // Checks the patch against copies of the files it touches, inside an empty repo of our own,
@@ -75,8 +76,19 @@ export function render(runDir) {
     L.push('');
   }
   const c = doc.coverage;
-  L.push('## Coverage', '', `Units: ${c.units} · hunted ${c.hunted} · unchanged since last run ${c.unchanged} · skipped ${c.skipped} · carried findings ${c.carried} · accepted risks ${c.accepted} · candidates rejected by the verifier ${doc.rejected.length}`, '');
+  L.push('## Coverage', '', `Units: ${c.units} · hunted ${c.hunted} · unchanged since last run ${c.unchanged} · skipped ${c.skipped} · not finished ${c.unfinished || 0} · carried findings ${c.carried} · accepted risks ${c.accepted} · candidates rejected by the verifier ${doc.rejected.length}`, '');
   if (c.skipped) L.push('Skipped units are listed in `coverage-ledger.json`. Run with `--deep` to hunt them too.', '');
+  const ledger = readJSON(path.join(runDir, 'coverage-ledger.json'), {});
+  const files = [...new Set((ledger.units || []).filter((u) => u.status === 'unfinished').flatMap((u) => u.files))].sort();
+  if (files.length) {
+    L.push(`**${files.length} file(s) were not fully reviewed.** The next run picks them up again:`, '');
+    for (const f of files.slice(0, MAX_LISTED)) L.push(`- \`${f}\``);
+    if (files.length > MAX_LISTED) L.push(`- and ${files.length - MAX_LISTED} more, listed as \`unfinished\` in \`coverage-ledger.json\``);
+    L.push('');
+  }
+  if (ledger.scanOnly?.length) L.push(`${ledger.scanOnly.length} source file(s) are outside the areas the agents review. Only the pattern scan covered them, also with \`--deep\`. See \`scanOnly\` in \`coverage-ledger.json\`.`, '');
+  if (ledger.notScanned?.length) L.push(`${ledger.notScanned.length} source file(s) were not checked at all because they are over 512 KB. See \`notScanned\` in \`coverage-ledger.json\`.`, '');
+  if (readJSON(path.join(runDir, 'inventory.json'), {}).truncated) L.push('This project has more than 50,000 files. The rest were not checked: audit one app folder at a time.', '');
   const { notes } = readJSON(path.join(runDir, 'leads.json'), { notes: [] });
   if (run.offline) L.push('- Known-vulnerable dependencies were not checked (--offline).');
   for (const n of notes || []) L.push(`- ${n}`);

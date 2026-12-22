@@ -9,6 +9,7 @@ import path from 'node:path';
 import {
   loadRun, readJSON, writeJSON, fingerprint, sevRank, VERIFY_SEVERITIES, die, isMain, PLUGIN_ROOT, SEVERITIES, loadProviders,
 } from './lib.mjs';
+import { closeLedger } from './ledger.mjs';
 import { redactDeep } from './redact.mjs';
 
 const VERIFY_BATCH = 8;
@@ -20,7 +21,7 @@ function readArray(file) {
 
 export function mergeCandidates(runDir) {
   const run = loadRun(runDir);
-  const ledger = readJSON(path.join(runDir, 'coverage-ledger.json'));
+  const ledger = closeLedger(runDir);
   const { leads } = readJSON(path.join(runDir, 'leads.json'), { leads: [] });
   const hunted = new Set(ledger.units.filter((u) => u.status === 'hunted').flatMap((u) => u.files));
   const unchanged = new Set(ledger.units.filter((u) => u.status === 'unchanged').flatMap((u) => u.files));
@@ -29,7 +30,7 @@ export function mergeCandidates(runDir) {
   for (const file of readDir(path.join(runDir, 'candidates'))) {
     for (const c of readArray(file)) all.push({ ...c, source: 'hunter', batch: path.basename(file, '.json') });
   }
-  // Leads in files no hunter looked at would otherwise be lost: promote them.
+  // Leads in files no hunter finished would otherwise be lost: promote them.
   for (const l of leads) {
     if (hunted.has(l.file) || unchanged.has(l.file)) continue;
     all.push({
@@ -130,6 +131,18 @@ export function mergeFindings(runDir) {
       findings.push({ ...f, source: 'carried', carriedFrom: path.basename(run.prior) });
       carried++;
     }
+    // Code that changed but was not fully reviewed: an old finding may still be there, so keep it as a question.
+    const unfinishedFiles = new Set(ledger.units.filter((u) => u.status === 'unfinished').flatMap((u) => u.files));
+    const key = (f) => `${f.checkId}|${f.file}`;
+    const known = new Set([...findings, ...rejected].map(key));
+    for (const f of prior.findings) {
+      if (f.source === 'live' || !unfinishedFiles.has(f.file) || known.has(key(f)) || accepted.has(f.fingerprint)) continue;
+      findings.push({
+        ...f, source: 'carried', carriedFrom: path.basename(run.prior), verdict: 'needs_validation', severity: null,
+        needs: f.needs || 'Found in an earlier run. This file was not fully reviewed this time, so check whether it is fixed.',
+      });
+      carried++;
+    }
     const haveH = new Set(hardening.map((h) => h.fingerprint));
     for (const h of prior.hardening || []) {
       if (unchangedFiles.has(h.file) && !haveH.has(h.fingerprint) && !accepted.has(h.fingerprint)) hardening.push(h);
@@ -147,7 +160,7 @@ export function mergeFindings(runDir) {
     findings,
     hardening,
     rejected,
-    coverage: { units: ledger.units.length, hunted: count('hunted'), unchanged: count('unchanged'), skipped: count('skipped'), carried, accepted: queue.accepted || 0 },
+    coverage: { units: ledger.units.length, hunted: count('hunted'), unchanged: count('unchanged'), skipped: count('skipped'), unfinished: count('unfinished'), carried, accepted: queue.accepted || 0 },
   });
   writeJSON(path.join(runDir, 'findings.json'), out);
   return out;

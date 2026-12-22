@@ -53,7 +53,7 @@
       "required": ["units", "hunted", "unchanged", "skipped"],
       "properties": {
         "units": { "type": "integer" }, "hunted": { "type": "integer" }, "unchanged": { "type": "integer" },
-        "skipped": { "type": "integer" }, "carried": { "type": "integer" }, "accepted": { "type": "integer" }
+        "skipped": { "type": "integer" }, "unfinished": { "type": "integer" }, "carried": { "type": "integer" }, "accepted": { "type": "integer" }
       }
     }
   }
